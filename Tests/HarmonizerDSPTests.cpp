@@ -6,7 +6,6 @@
 #include <cmath>
 #include <chrono>
 #include <iostream>
-#include <juce_audio_formats/juce_audio_formats.h>
 #include <memory>
 #include <limits>
 #include <numeric>
