@@ -6,7 +6,9 @@
 #include <cmath>
 #include <chrono>
 #include <iostream>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <memory>
+#include <limits>
 #include <numeric>
 #include <vector>
 
@@ -15,6 +17,27 @@ namespace
 constexpr double sampleRate = 48000.0;
 constexpr int blockSize = 512;
 constexpr double pi = 3.14159265358979323846;
+
+bool writeMonoWave(const juce::File& file, const std::vector<float>& samples)
+{
+    if (samples.empty() || samples.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return false;
+    if (!file.getParentDirectory().createDirectory())
+        return false;
+
+    juce::AudioBuffer<float> buffer(1, static_cast<int>(samples.size()));
+    buffer.copyFrom(0, 0, samples.data(), static_cast<int>(samples.size()));
+
+    juce::WavAudioFormat format;
+    auto stream = std::make_unique<juce::FileOutputStream>(file);
+    if (!stream->openedOk())
+        return false;
+    auto writer = std::unique_ptr<juce::AudioFormatWriter>(
+        format.createWriterFor(std::move(stream), sampleRate, 1, 24, {}, 0));
+    return writer != nullptr
+        && writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples());
+}
+
 
 struct Measurement
 {
@@ -506,6 +529,7 @@ bool testSpeechFile(const char* fileName, HarmonizerEngine::Algorithm algorithm,
     if (!reader->read(&source, 0, sourceCount, 0, true, true)) return false;
     const auto outputCount = static_cast<size_t>(std::ceil(sourceCount * sampleRate / reader->sampleRate));
     std::vector<float> rendered(outputCount, 0.0f);
+    std::vector<float> dryReference(outputCount, 0.0f);
     auto engine = std::make_unique<HarmonizerEngine>();
     engine->setAlgorithm(algorithm);
     engine->prepare(sampleRate, blockSize);
@@ -533,6 +557,7 @@ bool testSpeechFile(const char* fileName, HarmonizerEngine::Algorithm algorithm,
                 sample += data[index] + (data[next] - data[index]) * fraction;
             }
             input[static_cast<size_t>(i)] = sample / static_cast<float>(source.getNumChannels());
+            dryReference[position + static_cast<size_t>(i)] = input[static_cast<size_t>(i)];
         }
         const auto callbackStart = std::chrono::steady_clock::now();
         engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
@@ -543,6 +568,28 @@ bool testSpeechFile(const char* fileName, HarmonizerEngine::Algorithm algorithm,
         std::copy_n(output.data(), count, rendered.data() + position);
         position += static_cast<size_t>(count);
     }
+
+#if defined(PRISMAVOX_HARMONIZER_RENDER_DIR)
+    {
+        const juce::File renderDirectory(PRISMAVOX_HARMONIZER_RENDER_DIR);
+        const juce::String sourceStem = juce::File(fileName).getFileNameWithoutExtension();
+        const juce::String algorithmStem = juce::String(algorithmName).toLowerCase()
+            .replaceCharacter('-', '_').replaceCharacter(' ', '_')
+            .replaceCharacter('(', '_').replaceCharacter(')', '_');
+        const auto dryFile = renderDirectory.getChildFile(sourceStem + "__dry.wav");
+        const auto candidateFile = renderDirectory.getChildFile(
+            sourceStem + "__" + algorithmStem + ".wav");
+        if (!dryFile.existsAsFile() && !writeMonoWave(dryFile, dryReference))
+            std::cout << "WARNING: could not write dry comparison reference: "
+                      << dryFile.getFullPathName() << '\\n';
+        if (!writeMonoWave(candidateFile, rendered))
+            std::cout << "WARNING: could not write harmonizer comparison render: "
+                      << candidateFile.getFullPathName() << '\\n';
+        else
+            std::cout << "Listening render: " << candidateFile.getFullPathName() << '\\n';
+    }
+#endif
+
     double energy = 0.0;
     float peak = 0.0f;
     bool finite = true;
