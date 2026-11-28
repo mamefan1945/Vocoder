@@ -31,10 +31,14 @@ bool writeMonoWave(const juce::File& file, const std::vector<float>& samples)
     auto stream = std::make_unique<juce::FileOutputStream>(file);
     if (!stream->openedOk())
         return false;
-    auto writer = std::unique_ptr<juce::AudioFormatWriter>(
-        format.createWriterFor(std::move(stream), sampleRate, 1, 24, {}, 0));
-    return writer != nullptr
-        && writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples());
+    auto* rawWriter = format.createWriterFor(
+        stream.get(), sampleRate, 1, 24, juce::StringPairArray(), 0);
+    if (rawWriter == nullptr)
+        return false;
+
+    stream.release(); // createWriterFor takes ownership when it succeeds.
+    auto writer = std::unique_ptr<juce::AudioFormatWriter>(rawWriter);
+    return writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples());
 }
 
 
