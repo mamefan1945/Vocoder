@@ -42,3 +42,30 @@ GitHub Actions artifact. The ranking is a screening heuristic (50% classical
 STOI and 50% reference-energy-weighted band-envelope correlation), not a perceptual
 quality claim. These metrics can mis-rank deliberately vocoded speech. Compare
 Ash and Nova recordings by listening before changing application defaults.
+
+
+## Harmonizer listening comparison pack
+
+Every Windows DSP test run now writes a matched-input listening pack to
+`build/harmonizer-comparison` and publishes it as
+`PrismaVox-Harmonizer-Listening-Comparison-<run number>`.
+
+For each checked-in speech reference (Ash and Nova), the pack contains one
+resampled, mono, 48 kHz dry reference and three 100%-wet harmonizer renders:
+TD-PSOLA, LP-PSOLA, and FD-PSOLA. All three algorithms receive the same
+source samples and the same MIDI target (A4 / MIDI 69), so this is a controlled
+comparison of the current fixed-note workflow—not a claim that A4 is the
+right musical harmony for every phrase. The render files are 24-bit PCM WAV.
+
+Listen to the dry reference first, then compare the three processed files at
+matched playback loudness. Do not peak-normalize individual candidates before
+judging artifacts; use a common monitor level and, if needed, a separate
+loudness-matched copy for listening. The existing console RMS/peak/CPU results
+remain diagnostics. A numerical pass or a preferred spectral metric does not
+establish naturalness, consonant preservation, or musical quality.
+
+Signalsmith Stretch remains a separate experimental reference path in the
+synthetic pitch/polyphony tests; it is not included in this real-speech pack
+because the current standalone test does not yet drive it with the same
+time-varying MIDI pitch trajectory as the PSOLA engine. That comparison must
+be made fair before using it to select a production backend.
