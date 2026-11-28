@@ -47,7 +47,8 @@ Ash and Nova recordings by listening before changing application defaults.
 ## Harmonizer listening comparison pack
 
 Every Windows DSP test run now writes a matched-input listening pack to
-`build/harmonizer-comparison` and publishes it as
+`build/harmonizer-comparison`, encodes it as LAME VBR quality V0 MP3, removes
+the temporary WAV intermediates, and publishes it as
 `PrismaVox-Harmonizer-Listening-Comparison-<run number>`.
 
 For each checked-in speech reference (Ash and Nova), the pack contains one
@@ -55,7 +56,7 @@ resampled, mono, 48 kHz dry reference and three 100%-wet harmonizer renders:
 TD-PSOLA, LP-PSOLA, and FD-PSOLA. All three algorithms receive the same
 source samples and the same MIDI target (A4 / MIDI 69), so this is a controlled
 comparison of the current fixed-note workflow—not a claim that A4 is the
-right musical harmony for every phrase. The render files are 24-bit PCM WAV.
+right musical harmony for every phrase. The published listening files are MP3 V0 (LAME variable bit rate, quality preset 0).
 
 Listen to the dry reference first, then compare the three processed files at
 matched playback loudness. Do not peak-normalize individual candidates before
