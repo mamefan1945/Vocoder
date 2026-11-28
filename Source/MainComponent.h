@@ -86,6 +86,8 @@ private:
         void mouseDown(const juce::MouseEvent& event) override;
         void mouseUp(const juce::MouseEvent& event) override;
         void mouseDrag(const juce::MouseEvent& event) override;
+        void paintOverChildren(juce::Graphics& graphics) override;
+        void setDetectedPitch(int midiNote, float confidence);
 
     private:
         int noteAt(juce::Point<float> position) const;
@@ -93,6 +95,8 @@ private:
         juce::MidiKeyboardState& keyboardState;
         std::array<bool, 128> lockedNotes {};
         bool suppressMouseSequence = false;
+        int detectedPitchNote = -1;
+        float detectedPitchConfidence = 0.0f;
     };
 
     class MidiInputRouter final : public juce::MidiInputCallback
