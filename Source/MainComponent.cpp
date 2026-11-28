@@ -50,6 +50,45 @@ bool MainComponent::LockableMidiKeyboard::isBlackKey(int note) noexcept
         || semitone == 8 || semitone == 10;
 }
 
+void MainComponent::LockableMidiKeyboard::setDetectedPitch(int midiNote, float confidence)
+{
+    confidence = juce::jlimit(0.0f, 1.0f, confidence);
+    if (midiNote < 0 || confidence < 0.45f)
+    {
+        detectedPitchNote = -1;
+    }
+    else if (confidence >= 0.68f || detectedPitchNote < 0
+             || midiNote == detectedPitchNote)
+    {
+        // Require stronger evidence to jump to a different note than to keep
+        // the current one. This adds visual hysteresis without delaying audio.
+        detectedPitchNote = juce::jlimit(12, 108, midiNote);
+    }
+
+    detectedPitchConfidence = confidence;
+    repaint();
+}
+
+void MainComponent::LockableMidiKeyboard::paintOverChildren(juce::Graphics& graphics)
+{
+    juce::MidiKeyboardComponent::paintOverChildren(graphics);
+    if (detectedPitchNote < 12 || detectedPitchNote > 108)
+        return;
+
+    const auto key = getRectangleForKey(detectedPitchNote);
+    if (key.isEmpty())
+        return;
+
+    const auto highConfidence = detectedPitchConfidence >= 0.75f;
+    const auto colour = highConfidence ? juce::Colour(0xff20d879)
+                                       : juce::Colour(0xffff4545);
+    const auto highlight = key.reduced(1.5f);
+    graphics.setColour(colour.withAlpha(0.42f));
+    graphics.fillRoundedRectangle(highlight, 3.0f);
+    graphics.setColour(colour.withAlpha(0.98f));
+    graphics.drawRoundedRectangle(highlight, 3.0f, 1.8f);
+}
+
 void MainComponent::LockableMidiKeyboard::mouseDown(const juce::MouseEvent& event)
 {
     grabKeyboardFocus();
@@ -1878,27 +1917,33 @@ void MainComponent::timerCallback()
         const auto pitchHz = harmonizer.getDetectedPitchHz();
         const auto confidence = harmonizer.getPitchConfidence();
         const auto grainCoverage = harmonizer.getGrainCoverage();
-        if (pitchHz >= 50.0f)
+        int midiNote = -1;
+        if (pitchHz >= 50.0f && pitchHz <= 700.0f)
         {
-            const auto midiNote = juce::jlimit(0, 127,
+            midiNote = juce::jlimit(0, 127,
                 static_cast<int>(std::lround(69.0 + 12.0 * std::log2(pitchHz / 440.0))));
             const auto noteName = juce::MidiMessage::getMidiNoteName(midiNote, true, true, 4);
-            harmonizerPitchLabel.setText("Pitch: " + noteName + "  |  "
-                + juce::String(pitchHz, 1) + " Hz  |  PSOLA: "
+            harmonizerPitchLabel.setText("Input: " + noteName + "  |  "
+                + juce::String(pitchHz, 1) + " Hz  |  Confidence: "
+                + juce::String(confidence * 100.0f, 0) + "%  |  PSOLA: "
                 + juce::String(grainCoverage * 100.0f, 0) + "%", juce::dontSendNotification);
         }
         else
-            harmonizerPitchLabel.setText("Pitch: no reliable voice  |  PSOLA: "
+            harmonizerPitchLabel.setText("Input: no reliable pitch  |  Confidence: "
+                + juce::String(confidence * 100.0f, 0) + "%  |  PSOLA: "
                 + juce::String(grainCoverage * 100.0f, 0) + "%", juce::dontSendNotification);
 
+        keyboardComponent.setDetectedPitch(midiNote, confidence);
         const auto ledColour = confidence >= 0.75f ? juce::Colour(0xff35a866)
             : (confidence >= 0.55f ? juce::Colour(0xffe6b83f) : juce::Colour(0xffd64545));
         harmonizerConfidenceLed.setColour(juce::Label::textColourId, ledColour);
         harmonizerConfidenceLed.setTooltip("Pitch confidence: "
             + juce::String(confidence * 100.0f, 0) + "% — "
             + (confidence >= 0.75f ? "high" : (confidence >= 0.55f ? "moderate" : "low"))
-            + " confidence. Based on the YIN normalized-difference score.");
+            + " confidence. Green keyboard highlight is high confidence; red is lower confidence.");
     }
+    else
+        keyboardComponent.setDetectedPitch(-1, 0.0f);
 }
 
 void MainComponent::audioDeviceAboutToStart(juce::AudioIODevice* device)
