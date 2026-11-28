@@ -111,6 +111,14 @@ jobs:
       - name: Run harmonizer and vocoder DSP regression tests
         run: ctest --test-dir build -C Release --verbose --output-on-failure
 
+      - name: Upload harmonizer listening comparison renders
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrismaVox-Harmonizer-Listening-Comparison-${{ github.run_number }}
+          path: build/harmonizer-comparison/*.wav
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Set up Python for STOI evaluation
         uses: actions/setup-python@v5
         with:
