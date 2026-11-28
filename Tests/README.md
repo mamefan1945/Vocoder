@@ -52,21 +52,24 @@ the temporary WAV intermediates, and publishes it as
 `PrismaVox-Harmonizer-Listening-Comparison-<run number>`.
 
 For each checked-in speech reference (Ash and Nova), the pack contains one
-resampled, mono, 48 kHz dry reference and three 100%-wet harmonizer renders:
-TD-PSOLA, LP-PSOLA, and FD-PSOLA. All three algorithms receive the same
-source samples and the same MIDI target (A4 / MIDI 69), so this is a controlled
-comparison of the current fixed-note workflow—not a claim that A4 is the
-right musical harmony for every phrase. The published listening files are MP3 V0 (LAME variable bit rate, quality preset 0).
+resampled, mono, 48 kHz dry reference and four 100%-wet processed renders:
+TD-PSOLA, LP-PSOLA, FD-PSOLA, and Signalsmith Stretch. Every processed engine
+receives the same source recording and a shared four-note target path: A4,
+C5, G4, and B4, changing every 1.5 seconds. The PSOLA engines receive MIDI
+note-off/on events at the note boundaries; Signalsmith receives the equivalent
+transpose changes at the first processing block containing each boundary.
 
-Listen to the dry reference first, then compare the three processed files at
-matched playback loudness. Do not peak-normalize individual candidates before
-judging artifacts; use a common monitor level and, if needed, a separate
-loudness-matched copy for listening. The existing console RMS/peak/CPU results
-remain diagnostics. A numerical pass or a preferred spectral metric does not
-establish naturalness, consonant preservation, or musical quality.
+Each render is published twice as MP3 V0. The untouched version preserves the
+engine's actual output level. A separate `_matched.mp3` version is dynamically
+loudness-matched to -23 LUFS with a -1 dBTP true-peak ceiling for controlled
+listening. Use the matched copies for comparing timbre and artifacts, then
+check the untouched copies to understand actual output level. Loudness matching
+is a listening aid, not a quality score; its limiter can alter unusually quiet
+or dynamic renders.
 
-Signalsmith Stretch remains a separate experimental reference path in the
-synthetic pitch/polyphony tests; it is not included in this real-speech pack
-because the current standalone test does not yet drive it with the same
-time-varying MIDI pitch trajectory as the PSOLA engine. That comparison must
-be made fair before using it to select a production backend.
+Listen for vowel smoothness, consonant clarity, vocal identity, buzzing,
+graininess, pitch-transition artifacts, and phrase endings. The existing
+console RMS/peak/CPU results remain diagnostics. A numerical pass or a preferred
+spectral metric does not establish naturalness, consonant preservation, or
+musical quality. Signalsmith is still an experimental comparison path, not a
+production-backend selection or a declaration of a winner.
