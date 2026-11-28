@@ -159,6 +159,7 @@ target_compile_definitions(HarmonizerDSPTests PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     PRISMAVOX_TEST_AUDIO_DIR="${CMAKE_SOURCE_DIR}/TestAudio"
+    PRISMAVOX_HARMONIZER_RENDER_DIR="${CMAKE_BINARY_DIR}/harmonizer-comparison"
 )
 target_link_libraries(HarmonizerDSPTests PRIVATE
     juce::juce_audio_basics
