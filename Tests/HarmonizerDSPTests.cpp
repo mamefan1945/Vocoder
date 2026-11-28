@@ -699,9 +699,12 @@ bool testSignalsmithSpeechFile(const char* fileName)
         }
 
         for (size_t noteIndex = 1; noteIndex < targetNotes.size(); ++noteIndex)
-            if (position == noteIndex * noteSpacing)
+        {
+            const auto boundary = noteIndex * noteSpacing;
+            if (boundary >= position && boundary < position + static_cast<size_t>(count))
                 stretch.setTransposeSemitones(
                     static_cast<float>(targetNotes[noteIndex] - 57));
+        }
 
         const auto start = std::chrono::steady_clock::now();
         stretch.process(inputChannels, count, outputChannels, count);
