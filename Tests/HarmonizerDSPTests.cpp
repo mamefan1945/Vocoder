@@ -512,6 +512,86 @@ bool testAlgorithmSwitching()
     return passed;
 }
 
+// Estimate a robust source fundamental from short mono analysis frames.
+// The listening comparison uses this only to choose a musically nearby target;
+// the live harmonizer pitch tracker remains responsible for real-time tracking.
+double estimateSpeechMidi(const juce::AudioBuffer<float>& source, double sourceRate)
+{
+    constexpr int frameSize = 4096;
+    constexpr double minHz = 70.0;
+    constexpr double maxHz = 350.0;
+    std::vector<double> midiValues;
+    const auto minLag = juce::jmax(1, static_cast<int>(sourceRate / maxHz));
+    const auto maxLag = juce::jmin(frameSize / 2,
+        static_cast<int>(sourceRate / minHz));
+    if (source.getNumSamples() < frameSize || maxLag <= minLag)
+        return 57.0;
+
+    constexpr int hop = frameSize / 2;
+    for (int start = 0; start + frameSize <= source.getNumSamples(); start += hop)
+    {
+        double mean = 0.0;
+        for (int i = 0; i < frameSize; ++i)
+        {
+            double sample = 0.0;
+            for (int channel = 0; channel < source.getNumChannels(); ++channel)
+                sample += source.getSample(channel, start + i);
+            mean += sample / source.getNumChannels();
+        }
+        mean /= frameSize;
+        double energy = 0.0;
+        for (int i = 0; i < frameSize; ++i)
+        {
+            double sample = 0.0;
+            for (int channel = 0; channel < source.getNumChannels(); ++channel)
+                sample += source.getSample(channel, start + i);
+            sample = sample / source.getNumChannels() - mean;
+            energy += sample * sample;
+        }
+        if (energy / frameSize < 1.0e-5)
+            continue;
+
+        double bestCorrelation = 0.0;
+        int bestLag = 0;
+        for (int lag = minLag; lag <= maxLag; ++lag)
+        {
+            double cross = 0.0;
+            double leftEnergy = 0.0;
+            double rightEnergy = 0.0;
+            for (int i = 0; i < frameSize - lag; ++i)
+            {
+                double a = 0.0, b = 0.0;
+                for (int channel = 0; channel < source.getNumChannels(); ++channel)
+                {
+                    a += source.getSample(channel, start + i);
+                    b += source.getSample(channel, start + i + lag);
+                }
+                a = a / source.getNumChannels() - mean;
+                b = b / source.getNumChannels() - mean;
+                cross += a * b;
+                leftEnergy += a * a;
+                rightEnergy += b * b;
+            }
+            const auto denominator = std::sqrt(leftEnergy * rightEnergy);
+            const auto correlation = denominator > 1.0e-12 ? cross / denominator : 0.0;
+            if (correlation > bestCorrelation)
+            {
+                bestCorrelation = correlation;
+                bestLag = lag;
+            }
+        }
+        if (bestLag > 0 && bestCorrelation >= 0.55)
+        {
+            const auto hz = sourceRate / bestLag;
+            midiValues.push_back(69.0 + 12.0 * std::log2(hz / 440.0));
+        }
+    }
+    if (midiValues.empty())
+        return 57.0;
+    std::sort(midiValues.begin(), midiValues.end());
+    return midiValues[midiValues.size() / 2];
+}
+
 bool testSpeechFile(const char* fileName, HarmonizerEngine::Algorithm algorithm,
                     const char* algorithmName)
 {
@@ -539,9 +619,19 @@ bool testSpeechFile(const char* fileName, HarmonizerEngine::Algorithm algorithm,
     std::array<float, blockSize> input {};
     std::array<float, blockSize> output {};
     juce::MidiBuffer midi;
-    // A shared four-note target trajectory makes the speech renders exercise
-    // real note changes rather than only a fixed A4 transpose.
-    constexpr std::array<int, 4> targetNotes { 69, 72, 67, 71 };
+    // Use the source recording's median voiced F0 as the reference, then
+    // compare modest +3/+5/+7-semitone shifts. This avoids forcing low voices
+    // into an unnecessarily high absolute register.
+    const auto sourceBaseMidi = static_cast<int>(std::lround(
+        estimateSpeechMidi(source, reader->sampleRate)));
+    constexpr std::array<int, 4> shiftSemitones { 3, 5, 7, 3 };
+    std::array<int, 4> targetNotes {};
+    for (size_t i = 0; i < targetNotes.size(); ++i)
+        targetNotes[i] = juce::jlimit(36, 96, sourceBaseMidi + shiftSemitones[i]);
+    std::cout << "Harmonizer source-relative path for " << fileName
+              << ": median F0 MIDI=" << sourceBaseMidi
+              << "; targets=" << targetNotes[0] << "," << targetNotes[1]
+              << "," << targetNotes[2] << "," << targetNotes[3] << '\\n';
     constexpr size_t noteSpacing = static_cast<size_t>(sampleRate * 1.5);
     std::vector<double> callbackMilliseconds;
     callbackMilliseconds.reserve((outputCount + static_cast<size_t>(blockSize) - 1)
@@ -591,7 +681,8 @@ bool testSpeechFile(const char* fileName, HarmonizerEngine::Algorithm algorithm,
 #if defined(PRISMAVOX_HARMONIZER_RENDER_DIR)
     {
         const juce::File renderDirectory(PRISMAVOX_HARMONIZER_RENDER_DIR);
-        const juce::String sourceStem = juce::File(fileName).getFileNameWithoutExtension();
+        const juce::String sourceName = juce::File(fileName).getFileNameWithoutExtension().replace("vocoder_test_", "");
+        const juce::String sourceStem = "harmonizer_test_" + sourceName;
         const juce::String algorithmStem = juce::String(algorithmName).toLowerCase()
             .replaceCharacter('-', '_').replaceCharacter(' ', '_')
             .replaceCharacter('(', '_').replaceCharacter(')', '_');
@@ -663,9 +754,13 @@ bool testSignalsmithSpeechFile(const char* fileName)
     stretch.presetCheaper(1, static_cast<float>(sampleRate), true);
     stretch.setFormantBase(220.0f / static_cast<float>(sampleRate));
     stretch.setFormantFactor(1.0f, true);
-    constexpr std::array<int, 4> targetNotes { 69, 72, 67, 71 };
+    const auto sourceBaseMidi = static_cast<int>(std::lround(
+        estimateSpeechMidi(source, reader->sampleRate)));
+    constexpr std::array<float, 4> shiftSemitones { 3.0f, 5.0f, 7.0f, 3.0f };
     constexpr size_t noteSpacing = static_cast<size_t>(sampleRate * 1.5);
-    stretch.setTransposeSemitones(static_cast<float>(targetNotes[0] - 57));
+    std::cout << "Signalsmith source-relative path for " << fileName
+              << ": median F0 MIDI=" << sourceBaseMidi << "; shifts=+3,+5,+7,+3 semitones\\n";
+    stretch.setTransposeSemitones(shiftSemitones[0]);
 
     std::array<float, blockSize> input {};
     std::array<float, blockSize> output {};
@@ -702,8 +797,7 @@ bool testSignalsmithSpeechFile(const char* fileName)
         {
             const auto boundary = noteIndex * noteSpacing;
             if (boundary >= position && boundary < position + static_cast<size_t>(count))
-                stretch.setTransposeSemitones(
-                    static_cast<float>(targetNotes[noteIndex] - 57));
+                stretch.setTransposeSemitones(shiftSemitones[noteIndex]);
         }
 
         const auto start = std::chrono::steady_clock::now();
@@ -735,7 +829,8 @@ bool testSignalsmithSpeechFile(const char* fileName)
 
 #if defined(PRISMAVOX_HARMONIZER_RENDER_DIR)
     const juce::File renderDirectory(PRISMAVOX_HARMONIZER_RENDER_DIR);
-    const auto stem = juce::File(fileName).getFileNameWithoutExtension();
+    const auto sourceName = juce::File(fileName).getFileNameWithoutExtension().replace("vocoder_test_", "");
+    const auto stem = "harmonizer_test_" + sourceName;
     const auto candidate = renderDirectory.getChildFile(
         stem + "__signalsmith_stretch.wav");
     if (!writeMonoWave(candidate, rendered))
