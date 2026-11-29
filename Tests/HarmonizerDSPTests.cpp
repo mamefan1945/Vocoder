@@ -538,7 +538,9 @@ double estimateSpeechMidi(const juce::AudioBuffer<float>& source, double sourceR
             static_cast<float>(sample / source.getNumChannels());
     }
 
-    constexpr int hop = frameSize;
+    constexpr int maxAnalysisFrames = 12;
+    const auto hop = juce::jmax(frameSize,
+        (source.getNumSamples() - frameSize) / (maxAnalysisFrames - 1));
     for (int start = 0; start + frameSize <= source.getNumSamples(); start += hop)
     {
         double mean = 0.0;
