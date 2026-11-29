@@ -791,7 +791,7 @@ bool testSignalsmithSpeechFile(const char* fileName)
                 sample / static_cast<float>(source.getNumChannels());
         }
 
-        for (size_t noteIndex = 1; noteIndex < targetNotes.size(); ++noteIndex)
+        for (size_t noteIndex = 1; noteIndex < shiftSemitones.size(); ++noteIndex)
         {
             const auto boundary = noteIndex * noteSpacing;
             if (boundary >= position && boundary < position + static_cast<size_t>(count))
