@@ -46,18 +46,31 @@ Ash and Nova recordings by listening before changing application defaults.
 
 ## Harmonizer listening comparison pack
 
-Every Windows DSP test run now writes a matched-input listening pack to
+Every Windows DSP test run writes a matched-input listening pack to
 `build/harmonizer-comparison`, encodes it as LAME VBR quality V0 MP3, removes
-the temporary WAV intermediates, and publishes it as
+temporary WAV intermediates, and publishes it as
 `PrismaVox-Harmonizer-Listening-Comparison-<run number>`.
+
+These are **Harmonizer** outputs, not Vocoder outputs. Their filenames begin
+`harmonizer_test_`. The separate Vocoder benchmark uses the speech source
+recordings `vocoder_test_ash.wav` and `vocoder_test_nova.wav`, with actual
+engine renders named `*_classic.wav` and `*_lpc.wav` in
+`build/test-renders`. The source filename prefix does not identify the DSP
+that produced an output.
 
 For each checked-in speech reference (Ash and Nova), the pack contains one
 resampled, mono, 48 kHz dry reference and four 100%-wet processed renders:
-TD-PSOLA, LP-PSOLA, FD-PSOLA, and Signalsmith Stretch. Every processed engine
-receives the same source recording and a shared four-note target path: A4,
-C5, G4, and B4, changing every 1.5 seconds. The PSOLA engines receive MIDI
-note-off/on events at the note boundaries; Signalsmith receives the equivalent
-transpose changes at the first processing block containing each boundary.
+TD-PSOLA, LP-PSOLA, FD-PSOLA, and Signalsmith Stretch. The median voiced F0 of
+each source is estimated from its audio. The primary comparison uses the same
+source-relative interval sequence for both speakers: +3, +5, +7, and +3
+semitones, changing every 1.5 seconds. PSOLA receives MIDI note-off/on events;
+Signalsmith receives the equivalent transpose offsets. This avoids forcing
+both recordings into the same high absolute register.
+
+The earlier fixed A4, C5, G4, B4 sequence remains a high-register stress case
+in the synthetic pitch tests; it is not the primary speech-quality comparison.
+Do not interpret this stress case as a realistic target range for either
+speaker.
 
 Each render is published twice as MP3 V0. The untouched version preserves the
 engine's actual output level. A separate `_matched.mp3` version is dynamically
@@ -67,9 +80,10 @@ check the untouched copies to understand actual output level. Loudness matching
 is a listening aid, not a quality score; its limiter can alter unusually quiet
 or dynamic renders.
 
-Listen for vowel smoothness, consonant clarity, vocal identity, buzzing,
-graininess, pitch-transition artifacts, and phrase endings. The existing
-console RMS/peak/CPU results remain diagnostics. A numerical pass or a preferred
-spectral metric does not establish naturalness, consonant preservation, or
-musical quality. Signalsmith is still an experimental comparison path, not a
-production-backend selection or a declaration of a winner.
+Listen for intelligibility, consonant preservation, pitch stability, chipmunk
+artifacts, graininess, and audible unshifted voiced material. The engine
+intentionally routes unvoiced consonant energy from the latency-aligned source;
+distinguish that from an unshifted voiced-vowel leak. A numerical pass or a
+preferred spectral metric does not establish naturalness or musical quality.
+Signalsmith remains an experimental comparison path, not a production-backend
+selection or a declaration of a winner.
