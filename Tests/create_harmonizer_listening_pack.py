@@ -72,7 +72,7 @@ def main() -> int:
         "distinguish that from a dry voiced-vowel leak.\n\n"
         "Loudness matching is a listening aid, not a quality score; its limiter "
         "may alter unusually dynamic or quiet renders. These comparisons do "
-        "not select a production algorithm.\n"
+        "not select a production algorithm.\n",
         encoding="utf-8",
     )
 
