@@ -517,7 +517,7 @@ bool testAlgorithmSwitching()
 // the live harmonizer pitch tracker remains responsible for real-time tracking.
 double estimateSpeechMidi(const juce::AudioBuffer<float>& source, double sourceRate)
 {
-    constexpr int frameSize = 4096;
+    constexpr int frameSize = 2048;
     constexpr double minHz = 70.0;
     constexpr double maxHz = 350.0;
     std::vector<double> midiValues;
@@ -527,25 +527,29 @@ double estimateSpeechMidi(const juce::AudioBuffer<float>& source, double sourceR
     if (source.getNumSamples() < frameSize || maxLag <= minLag)
         return 57.0;
 
-    constexpr int hop = frameSize / 2;
+    // Downmix once; pitch estimation then operates on a contiguous mono buffer.
+    std::vector<float> mono(static_cast<size_t>(source.getNumSamples()), 0.0f);
+    for (int i = 0; i < source.getNumSamples(); ++i)
+    {
+        double sample = 0.0;
+        for (int channel = 0; channel < source.getNumChannels(); ++channel)
+            sample += source.getSample(channel, i);
+        mono[static_cast<size_t>(i)] =
+            static_cast<float>(sample / source.getNumChannels());
+    }
+
+    constexpr int hop = frameSize;
     for (int start = 0; start + frameSize <= source.getNumSamples(); start += hop)
     {
         double mean = 0.0;
         for (int i = 0; i < frameSize; ++i)
-        {
-            double sample = 0.0;
-            for (int channel = 0; channel < source.getNumChannels(); ++channel)
-                sample += source.getSample(channel, start + i);
-            mean += sample / source.getNumChannels();
-        }
+            mean += mono[static_cast<size_t>(start + i)];
         mean /= frameSize;
+
         double energy = 0.0;
         for (int i = 0; i < frameSize; ++i)
         {
-            double sample = 0.0;
-            for (int channel = 0; channel < source.getNumChannels(); ++channel)
-                sample += source.getSample(channel, start + i);
-            sample = sample / source.getNumChannels() - mean;
+            const auto sample = static_cast<double>(mono[static_cast<size_t>(start + i)]) - mean;
             energy += sample * sample;
         }
         if (energy / frameSize < 1.0e-5)
@@ -560,14 +564,8 @@ double estimateSpeechMidi(const juce::AudioBuffer<float>& source, double sourceR
             double rightEnergy = 0.0;
             for (int i = 0; i < frameSize - lag; ++i)
             {
-                double a = 0.0, b = 0.0;
-                for (int channel = 0; channel < source.getNumChannels(); ++channel)
-                {
-                    a += source.getSample(channel, start + i);
-                    b += source.getSample(channel, start + i + lag);
-                }
-                a = a / source.getNumChannels() - mean;
-                b = b / source.getNumChannels() - mean;
+                const auto a = static_cast<double>(mono[static_cast<size_t>(start + i)]) - mean;
+                const auto b = static_cast<double>(mono[static_cast<size_t>(start + i + lag)]) - mean;
                 cross += a * b;
                 leftEnergy += a * a;
                 rightEnergy += b * b;
