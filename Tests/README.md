@@ -67,10 +67,10 @@ semitones, changing every 1.5 seconds. PSOLA receives MIDI note-off/on events;
 Signalsmith receives the equivalent transpose offsets. This avoids forcing
 both recordings into the same high absolute register.
 
-The earlier fixed A4, C5, G4, B4 sequence remains a high-register stress case
-in the synthetic pitch tests; it is not the primary speech-quality comparison.
-Do not interpret this stress case as a realistic target range for either
-speaker.
+The synthetic single-note 220-to-440 Hz pitch-shift, pitch-bend, and polyphony
+checks remain separate pitch-tracking stress tests. They are not intended to
+represent either speaker's natural register. The former fixed A4/C5/G4/B4
+speech trajectory is no longer used as the primary speech-quality comparison.
 
 Each render is published twice as MP3 V0. The untouched version preserves the
 engine's actual output level. A separate `_matched.mp3` version is dynamically
