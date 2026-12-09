@@ -460,7 +460,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     {
         if (!pitchFollowToggle.getToggleState() && pitchFollowNote >= 0)
         {
-            keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+            keyboardState.noteOff(1, pitchFollowNote, 0.0f);
             pitchFollowNote = -1;
         }
         pitchFollowCandidate = -1;
@@ -1967,8 +1967,8 @@ void MainComponent::timerCallback()
                 if (pitchFollowCandidateCount >= 2 && midiNote != pitchFollowNote)
                 {
                     if (pitchFollowNote >= 0)
-                        keyboardState.noteOff(16, pitchFollowNote, 0.0f);
-                    keyboardState.noteOn(16, midiNote, 0.8f);
+                        keyboardState.noteOff(1, pitchFollowNote, 0.0f);
+                    keyboardState.noteOn(1, midiNote, 0.8f);
                     pitchFollowNote = midiNote;
                 }
             }
@@ -1978,7 +1978,7 @@ void MainComponent::timerCallback()
                 pitchFollowCandidateCount = 0;
                 if (++pitchFollowMissTicks > 10 && pitchFollowNote >= 0)
                 {
-                    keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+                    keyboardState.noteOff(1, pitchFollowNote, 0.0f);
                     pitchFollowNote = -1;
                 }
             }
@@ -1990,7 +1990,7 @@ void MainComponent::timerCallback()
             pitchFollowCandidateCount = 0;
             if (pitchFollowNote >= 0)
             {
-                keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+                keyboardState.noteOff(1, pitchFollowNote, 0.0f);
                 pitchFollowNote = -1;
             }
         }
@@ -2007,7 +2007,7 @@ void MainComponent::timerCallback()
         keyboardComponent.setDetectedPitch(-1, 0.0f);
         if (pitchFollowNote >= 0)
         {
-            keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+            keyboardState.noteOff(1, pitchFollowNote, 0.0f);
             pitchFollowNote = -1;
         }
     }
