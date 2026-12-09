@@ -31,6 +31,7 @@ public:
     float getFdReconstructedRms() const noexcept { return publishedFdReconstructedRms.load(std::memory_order_relaxed); }
     float getFdVoicedRms() const noexcept { return publishedFdVoicedRms.load(std::memory_order_relaxed); }
     float getFdHarmonyRms() const noexcept { return publishedFdHarmonyRms.load(std::memory_order_relaxed); }
+    void analyzePitchBlock(const float* input, int numSamples) noexcept;
     void processBlock(const float* input, float* output, int numSamples,
                       const juce::MidiBuffer& midi, float dryWet, float outputGain,
                       int octaveShift = 0) noexcept;
