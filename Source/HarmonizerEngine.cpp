@@ -791,6 +791,57 @@ void HarmonizerEngine::handleMidiMessage(const juce::MidiMessage& message,
                 voice.stop();
     }
 }
+void HarmonizerEngine::analyzePitchBlock(const float* input, int numSamples) noexcept
+{
+    if (input == nullptr || numSamples <= 0)
+        return;
+    const auto sampleRate = static_cast<float>(currentSampleRate);
+    const auto updateInterval = juce::jmax(1, static_cast<int>(currentSampleRate * 0.010));
+    const auto trackingSensitivity = pitchSensitivity.load(std::memory_order_relaxed);
+    const auto holdMilliseconds = pitchHoldMs.load(std::memory_order_relaxed);
+    const auto recoverySeconds = pitchRecoveryMs.load(std::memory_order_relaxed) * 0.001f;
+    const auto pitchHoldUpdates = static_cast<int>(std::ceil(
+        holdMilliseconds * 0.001f * sampleRate / static_cast<float>(updateInterval)));
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const auto raw = input[i];
+        inputHistory[static_cast<size_t>(totalSamples) & inputRingMask] =
+            std::isfinite(raw) ? raw : 0.0f;
+        ++totalSamples;
+        if (++pitchUpdateCounter < updateInterval)
+            continue;
+        pitchUpdateCounter = 0;
+        float frameConfidence = 0.0f;
+        const auto estimate = estimatePitch(trackingSensitivity, frameConfidence);
+        publishedPitchConfidence.store(frameConfidence, std::memory_order_relaxed);
+        const auto inPitchRange = estimate >= minimumPitchHz && estimate <= maximumPitchHz;
+        const auto jumpSemitones = detectedPitchHz > 0.0f && inPitchRange
+            ? std::abs(12.0f * std::log2(estimate / detectedPitchHz)) : 0.0f;
+        const auto suspiciousJump = detectedPitchHz > 0.0f
+            && jumpSemitones > 7.0f && frameConfidence < 0.97f;
+        if (inPitchRange && !suspiciousJump)
+        {
+            pitchMissCount = 0;
+            if (detectedPitchHz > 0.0f)
+                detectedPitchHz += (0.12f + 0.35f * frameConfidence) * (estimate - detectedPitchHz);
+            else
+                detectedPitchHz = estimate;
+        }
+        else if (detectedPitchHz > 0.0f)
+        {
+            ++pitchMissCount;
+            if (pitchMissCount > pitchHoldUpdates)
+            {
+                const auto elapsedSeconds = static_cast<float>(updateInterval) / sampleRate;
+                detectedPitchHz *= std::exp(-elapsedSeconds / recoverySeconds);
+            }
+        }
+        if (detectedPitchHz < minimumPitchHz)
+            detectedPitchHz = 0.0f;
+        publishedPitchHz.store(detectedPitchHz, std::memory_order_relaxed);
+    }
+}
+
 void HarmonizerEngine::processBlock(const float* input, float* output, int numSamples,
                                     const juce::MidiBuffer& midi, float dryWet,
                                     float outputGain, int octaveShift) noexcept
