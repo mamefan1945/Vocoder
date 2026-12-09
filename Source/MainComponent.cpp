@@ -455,6 +455,19 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     pitchRecoverySlider.setTooltip("How quickly the held pitch fades after the hold time expires.");
     addAndMakeVisible(inputLevelMeter);
     addAndMakeVisible(outputLevelMeter);
+    pitchFollowToggle.setTooltip("Automatically hold the carrier note matching your detected vocal pitch. Manual MIDI keys continue to work.");
+    pitchFollowToggle.onClick = [this]
+    {
+        if (!pitchFollowToggle.getToggleState() && pitchFollowNote >= 0)
+        {
+            keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+            pitchFollowNote = -1;
+        }
+        pitchFollowCandidate = -1;
+        pitchFollowCandidateCount = 0;
+        pitchFollowMissTicks = 0;
+    };
+    addAndMakeVisible(pitchFollowToggle);
     harmonizerPitchLabel.setText("Pitch: waiting for voice", juce::dontSendNotification);
     harmonizerPitchLabel.setTooltip("Live detected vocal fundamental, musical note, and PSOLA grain coverage.");
     addAndMakeVisible(harmonizerPitchLabel);
@@ -872,7 +885,8 @@ void MainComponent::updateModeControls()
     show(pitchHoldSlider, harmonizerMode);
     show(pitchRecoveryLabel, harmonizerMode);
     show(pitchRecoverySlider, harmonizerMode);
-    show(harmonizerPitchLabel, harmonizerMode);
+    show(harmonizerPitchLabel, vocoderMode || harmonizerMode);
+    show(pitchFollowToggle, vocoderMode);
     show(harmonizerConfidenceLed, harmonizerMode);
     show(microphoneMonitor, vocoderMode);
     show(carrierPreview, vocoderMode);
@@ -1575,7 +1589,7 @@ void MainComponent::resized()
     inputLevelMeter.setBounds(row.removeFromLeft(96).reduced(3, 2));
     row.removeFromLeft(v(10));
     outputLevelMeter.setBounds(row.removeFromLeft(96).reduced(3, 2));
-    if (harmonizerMode)
+    if (harmonizerMode || vocoderMode)
     {
         row = area.removeFromTop(v(24));
         harmonizerConfidenceLed.setBounds(row.removeFromLeft(28));
@@ -1584,8 +1598,9 @@ void MainComponent::resized()
     if (vocoderMode)
     {
         row = area.removeFromTop(v(26));
-        microphoneMonitor.setBounds(row.removeFromLeft(150));
-        carrierPreview.setBounds(row.removeFromLeft(170));
+        microphoneMonitor.setBounds(row.removeFromLeft(145));
+        carrierPreview.setBounds(row.removeFromLeft(155));
+        pitchFollowToggle.setBounds(row.removeFromLeft(150));
     }
     const auto meteringBottom = area.getY();
     meteringPanel.setBounds(panelLeft, meteringTop - v(5), panelWidth,
@@ -1912,7 +1927,8 @@ void MainComponent::timerCallback()
     inputLevelMeter.setLevelsDb(toDb(inputLeft), toDb(inputRight));
     outputLevelMeter.setLevelsDb(toDb(outputLeft), toDb(outputRight));
 
-    if (processingMode.getSelectedId() == 3)
+    const auto currentMode = processingMode.getSelectedId();
+    if (currentMode == 2 || currentMode == 3)
     {
         const auto pitchHz = harmonizer.getDetectedPitchHz();
         const auto confidence = harmonizer.getPitchConfidence();
@@ -1923,17 +1939,61 @@ void MainComponent::timerCallback()
             midiNote = juce::jlimit(0, 127,
                 static_cast<int>(std::lround(69.0 + 12.0 * std::log2(pitchHz / 440.0))));
             const auto noteName = juce::MidiMessage::getMidiNoteName(midiNote, true, true, 4);
-            harmonizerPitchLabel.setText("Input: " + noteName + "  |  "
+            harmonizerPitchLabel.setText("Voice: " + noteName + "  |  "
                 + juce::String(pitchHz, 1) + " Hz  |  Confidence: "
-                + juce::String(confidence * 100.0f, 0) + "%  |  PSOLA: "
-                + juce::String(grainCoverage * 100.0f, 0) + "%", juce::dontSendNotification);
+                + juce::String(confidence * 100.0f, 0) + "%"
+                + (currentMode == 3 ? "  |  PSOLA: " + juce::String(grainCoverage * 100.0f, 0) + "%" : juce::String()),
+                juce::dontSendNotification);
         }
         else
-            harmonizerPitchLabel.setText("Input: no reliable pitch  |  Confidence: "
-                + juce::String(confidence * 100.0f, 0) + "%  |  PSOLA: "
-                + juce::String(grainCoverage * 100.0f, 0) + "%", juce::dontSendNotification);
+            harmonizerPitchLabel.setText("Voice: no reliable pitch  |  Confidence: "
+                + juce::String(confidence * 100.0f, 0) + "%"
+                + (currentMode == 3 ? "  |  PSOLA: " + juce::String(grainCoverage * 100.0f, 0) + "%" : juce::String()),
+                juce::dontSendNotification);
 
         keyboardComponent.setDetectedPitch(midiNote, confidence);
+        if (currentMode == 2 && pitchFollowToggle.getToggleState())
+        {
+            if (midiNote >= 0 && confidence >= 0.62f)
+            {
+                pitchFollowMissTicks = 0;
+                if (midiNote == pitchFollowCandidate)
+                    ++pitchFollowCandidateCount;
+                else
+                {
+                    pitchFollowCandidate = midiNote;
+                    pitchFollowCandidateCount = 1;
+                }
+                if (pitchFollowCandidateCount >= 2 && midiNote != pitchFollowNote)
+                {
+                    if (pitchFollowNote >= 0)
+                        keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+                    keyboardState.noteOn(16, midiNote, 0.8f);
+                    pitchFollowNote = midiNote;
+                }
+            }
+            else
+            {
+                pitchFollowCandidate = -1;
+                pitchFollowCandidateCount = 0;
+                if (++pitchFollowMissTicks > 10 && pitchFollowNote >= 0)
+                {
+                    keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+                    pitchFollowNote = -1;
+                }
+            }
+        }
+        else
+        {
+            pitchFollowMissTicks = 0;
+            pitchFollowCandidate = -1;
+            pitchFollowCandidateCount = 0;
+            if (pitchFollowNote >= 0)
+            {
+                keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+                pitchFollowNote = -1;
+            }
+        }
         const auto ledColour = confidence >= 0.75f ? juce::Colour(0xff35a866)
             : (confidence >= 0.55f ? juce::Colour(0xffe6b83f) : juce::Colour(0xffd64545));
         harmonizerConfidenceLed.setColour(juce::Label::textColourId, ledColour);
@@ -1943,7 +2003,14 @@ void MainComponent::timerCallback()
             + " confidence. Green keyboard highlight is high confidence; red is lower confidence.");
     }
     else
+    {
         keyboardComponent.setDetectedPitch(-1, 0.0f);
+        if (pitchFollowNote >= 0)
+        {
+            keyboardState.noteOff(16, pitchFollowNote, 0.0f);
+            pitchFollowNote = -1;
+        }
+    }
 }
 
 void MainComponent::audioDeviceAboutToStart(juce::AudioIODevice* device)
@@ -2063,6 +2130,10 @@ void MainComponent::processAudio(const float* const* inputChannelData,
     const auto mode = selectedMode.load();
     const auto vocoderEnabled = mode == 1;
     const auto harmonizerEnabled = mode == 2;
+    const auto* voiceInput = prerecordedVoice != nullptr ? prerecordedVoice
+        : (numInputChannels > 0 ? inputChannelData[0] : nullptr);
+    if (vocoderEnabled)
+        harmonizer.analyzePitchBlock(voiceInput, numSamples);
     if (harmonizerEnabled && harmonizerBuffer.getNumSamples() >= numSamples)
         harmonizer.processBlock(prerecordedVoice != nullptr ? prerecordedVoice
                                 : (numInputChannels > 0 ? inputChannelData[0] : nullptr),
