@@ -303,6 +303,11 @@ private:
     StereoLedMeter inputLevelMeter { "INPUT" };
     StereoLedMeter outputLevelMeter { "OUTPUT" };
     juce::Label harmonizerPitchLabel;
+    juce::ToggleButton pitchFollowToggle { "Pitch follow" };
+    int pitchFollowNote = -1;
+    int pitchFollowCandidate = -1;
+    int pitchFollowCandidateCount = 0;
+    int pitchFollowMissTicks = 0;
     juce::Label harmonizerConfidenceLed;
     juce::ToggleButton microphoneMonitor;
     juce::ToggleButton carrierPreview;
