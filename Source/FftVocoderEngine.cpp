@@ -133,16 +133,36 @@ void FftVocoderEngine::processFrame() noexcept
     outputSpectrum.fill(0.0f);
     outputSpectrum[0] = 0.0f;
     outputSpectrum[1] = 0.0f;
+
+    // Spectral-envelope normalization can become extreme for sparse or
+    // strongly voiced inputs. Preserve the carrier's overall spectral energy
+    // while redistributing it across frequency bins; this prevents isolated
+    // formant peaks from creating runaway output gain.
+    double carrierEnergy = 0.0;
+    double shapedEnergy = 0.0;
     for (int bin = 1; bin < binCount; ++bin)
     {
-        // A compressed, normalized speech envelope shapes the carrier's own
-        // complex spectrum. Carrier phase and harmonic structure are retained.
         const auto relativeEnvelope = smoothedEnvelope[static_cast<size_t>(bin)] * normalizer;
-        const auto shaping = voiceGate * juce::jlimit(0.0f, 3.5f,
+        const auto shaping = juce::jlimit(0.0f, 3.5f,
             std::pow(juce::jmax(0.0f, relativeEnvelope), 0.72f));
         const auto index = static_cast<size_t>(bin * 2);
-        outputSpectrum[index] = carrierSpectrum[index] * shaping;
-        outputSpectrum[index + 1] = carrierSpectrum[index + 1] * shaping;
+        const auto real = carrierSpectrum[index];
+        const auto imag = carrierSpectrum[index + 1];
+        outputSpectrum[index] = real * shaping;
+        outputSpectrum[index + 1] = imag * shaping;
+        carrierEnergy += static_cast<double>(real) * real
+            + static_cast<double>(imag) * imag;
+        shapedEnergy += static_cast<double>(outputSpectrum[index]) * outputSpectrum[index]
+            + static_cast<double>(outputSpectrum[index + 1]) * outputSpectrum[index + 1];
+    }
+
+    const auto energyCompensation = shapedEnergy > 1.0e-20
+        ? static_cast<float>(std::sqrt(carrierEnergy / shapedEnergy)) : 0.0f;
+    for (int bin = 1; bin < binCount; ++bin)
+    {
+        const auto index = static_cast<size_t>(bin * 2);
+        outputSpectrum[index] *= energyCompensation * voiceGate;
+        outputSpectrum[index + 1] *= energyCompensation * voiceGate;
     }
 
     fft->performRealOnlyInverseTransform(outputSpectrum.data());
