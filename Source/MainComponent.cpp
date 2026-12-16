@@ -178,7 +178,8 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
         const auto mode = processingMode.getSelectedId();
         selectedMode.store(mode - 1, std::memory_order_relaxed);
         const auto text = mode == 2
-            ? (vocoderEngineSelector.getSelectedId() == 2 ? "LPC / SOURCE-FILTER" : "CLASSIC FILTERBANK")
+            ? (vocoderEngineSelector.getSelectedId() == 2 ? "LPC / SOURCE-FILTER"
+                : (vocoderEngineSelector.getSelectedId() == 3 ? "FFT / SPECTRAL" : "CLASSIC FILTERBANK"))
             : (mode == 3 ? "HARMONIZER" : "PASS-THROUGH");
         engineDisplay.setText(text, juce::dontSendNotification);
         engineDisplay.setColour(juce::Label::textColourId,
@@ -192,21 +193,18 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     addAndMakeVisible(vocoderEngineLabel);
     vocoderEngineSelector.addItem("Classic Filterbank", 1);
     vocoderEngineSelector.addItem("LPC / Source-Filter (experimental)", 2);
+    vocoderEngineSelector.addItem("FFT / Spectral (prototype)", 3);
     vocoderEngineSelector.setSelectedId(1, juce::dontSendNotification);
-    vocoderEngineSelector.setTooltip("Selects the vocoder algorithm. Classic Filterbank preserves the original sound; LPC / Source-Filter is an experimental alternative. Switching is smoothed while audio runs.");
+    vocoderEngineSelector.setTooltip("Selects the vocoder algorithm. Classic is the unchanged reference; LPC is experimental; FFT is a separate STFT spectral-envelope prototype with 1024-sample latency. Switching is smoothed while audio runs.");
     vocoderEngineSelector.onChange = [this]
     {
-        const auto useLpc = vocoderEngineSelector.getSelectedId() == 2;
-        selectedVocoderEngine.store(useLpc ? 1 : 0, std::memory_order_relaxed);
+        const auto engineIndex = juce::jlimit(0, 2, vocoderEngineSelector.getSelectedId() - 1);
+        selectedVocoderEngine.store(engineIndex, std::memory_order_relaxed);
+        const auto engineName = engineIndex == 0 ? "CLASSIC FILTERBANK"
+            : (engineIndex == 1 ? "LPC / SOURCE-FILTER" : "FFT / SPECTRAL");
         if (processingMode.getSelectedId() == 2)
-        {
-            engineDisplay.setText(useLpc ? "LPC / SOURCE-FILTER" : "CLASSIC FILTERBANK",
-                                  juce::dontSendNotification);
-            engineDisplay.setColour(juce::Label::textColourId,
-                useLpc ? juce::Colour(0xffffffff) : juce::Colour(0xffffffff));
-        }
-        statusLabel.setText(useLpc ? "LPC / Source-Filter selected (experimental)"
-                                   : "Classic Filterbank selected", juce::dontSendNotification);
+            engineDisplay.setText(engineName, juce::dontSendNotification);
+        statusLabel.setText(juce::String(engineName) + " selected", juce::dontSendNotification);
     };
     addAndMakeVisible(vocoderEngineSelector);
 
@@ -1829,6 +1827,7 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
         outputGain.store(gain);
         vocoder.setOutputGain(gain);
         lpcVocoder.setOutputGain(gain);
+        fftVocoder.setOutputGain(gain);
     }
     else if (slider == &attackTime)
         vocoder.setAttackMs(static_cast<float>(attackTime.getValue()));
@@ -1855,6 +1854,7 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
         const auto mix = static_cast<float>(dryWetMix.getValue() / 100.0);
         vocoder.setDryWet(mix);
         lpcVocoder.setDryWet(mix);
+        fftVocoder.setDryWet(mix);
         harmonizerMix.store(mix, std::memory_order_relaxed);
     }
     else if (slider == &formantShiftSlider)
@@ -2027,6 +2027,7 @@ void MainComponent::audioDeviceAboutToStart(juce::AudioIODevice* device)
         writeStartupTrace("Preparing vocoder engines");
         vocoder.prepare(device->getCurrentSampleRate());
         lpcVocoder.prepare(device->getCurrentSampleRate());
+        fftVocoder.prepare(device->getCurrentSampleRate());
         audioVocoderCrossfadeLength = juce::jmax(1, juce::roundToInt(device->getCurrentSampleRate() * 0.010));
         audioVocoderCrossfadePosition = audioVocoderCrossfadeLength;
         audioCurrentVocoderEngine = selectedVocoderEngine.load(std::memory_order_relaxed);
@@ -2070,6 +2071,7 @@ void MainComponent::audioDeviceStopped()
 {
     vocoder.reset();
     lpcVocoder.reset();
+    fftVocoder.reset();
     harmonizer.reset();
     testAudioTransport.releaseResources();
     juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<MainComponent>(this)]
@@ -2186,6 +2188,8 @@ void MainComponent::processAudio(const float* const* inputChannelData,
             const auto filterbank = vocoder.processSample(voice, external, externalCarrier, carrier);
             const auto sourceFilter = lpcVocoder.processSample(voice,
                 externalCarrier ? external : carrier);
+            const auto fftOutput = fftVocoder.processSample(voice,
+                externalCarrier ? external : carrier);
             const auto requestedEngine = selectedVocoderEngine.load(std::memory_order_relaxed);
             if (requestedEngine != audioCurrentVocoderEngine)
             {
@@ -2196,8 +2200,12 @@ void MainComponent::processAudio(const float* const* inputChannelData,
             const auto alpha = juce::jlimit(0.0f, 1.0f,
                 static_cast<float>(audioVocoderCrossfadePosition)
                 / static_cast<float>(audioVocoderCrossfadeLength));
-            const auto oldOutput = audioPreviousVocoderEngine == 0 ? filterbank : sourceFilter;
-            const auto newOutput = audioCurrentVocoderEngine == 0 ? filterbank : sourceFilter;
+            const auto selectOutput = [filterbank, sourceFilter, fftOutput](int index)
+            {
+                return index == 0 ? filterbank : (index == 1 ? sourceFilter : fftOutput);
+            };
+            const auto oldOutput = selectOutput(audioPreviousVocoderEngine);
+            const auto newOutput = selectOutput(audioCurrentVocoderEngine);
             vocoderOutput = oldOutput * (1.0f - alpha) + newOutput * alpha;
             if (audioVocoderCrossfadePosition < audioVocoderCrossfadeLength)
                 ++audioVocoderCrossfadePosition;
