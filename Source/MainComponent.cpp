@@ -1772,7 +1772,7 @@ void MainComponent::applyPreset(const juce::var& preset)
     processingMode.setSelectedId(juce::jlimit(1, 3,
         static_cast<int>(preset.getProperty("mode", processingMode.getSelectedId()))),
         juce::sendNotificationSync);
-    vocoderEngineSelector.setSelectedId(juce::jlimit(1, 2,
+    vocoderEngineSelector.setSelectedId(juce::jlimit(1, 3,
         static_cast<int>(preset.getProperty("vocoderEngine", vocoderEngineSelector.getSelectedId()))),
         juce::sendNotificationSync);
     carrierSource.setSelectedId(juce::jlimit(1, 2,
