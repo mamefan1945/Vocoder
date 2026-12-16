@@ -5,6 +5,7 @@
 #include "VocoderEngine.h"
 #include "ProAudioLookAndFeel.h"
 #include "LpcVocoderEngine.h"
+#include "FftVocoderEngine.h"
 #include "SoundFontEngine.h"
 #include "HarmonizerEngine.h"
 class MixerSectionPanel final : public juce::Component
@@ -324,6 +325,7 @@ private:
     juce::AudioBuffer<float> synthBuffer;
     VocoderEngine vocoder;
     LpcVocoderEngine lpcVocoder;
+    FftVocoderEngine fftVocoder;
     HarmonizerEngine harmonizer;
     juce::AudioBuffer<float> harmonizerBuffer;
     juce::String activeMidiIdentifier;
