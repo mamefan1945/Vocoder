@@ -43,7 +43,12 @@ float FftVocoderEngine::processSample(float voice, float carrier) noexcept
     const auto delayedDry = dryDelay[dryIndex];
     dryDelay[dryIndex] = voice;
 
-    auto wet = overlapWeight[ringIndex] > 1.0e-6f
+    // At stream start there are not yet four overlapping Hann-window
+    // frames. Dividing by the tiny partial-window sum amplifies the first
+    // samples dramatically. Require a meaningful overlap weight; the short
+    // startup ramp is preferable to an unstable transient.
+    constexpr float minimumOverlapWeight = 0.5f;
+    auto wet = overlapWeight[ringIndex] >= minimumOverlapWeight
         ? overlapOutput[ringIndex] / overlapWeight[ringIndex] : 0.0f;
     overlapOutput[ringIndex] = 0.0f;
     overlapWeight[ringIndex] = 0.0f;
