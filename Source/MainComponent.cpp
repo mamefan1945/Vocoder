@@ -239,8 +239,8 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     waveform.addItem("Angelic Choir", 7);
     waveform.addItem("SoundFont (GM)", 8);
     waveform.addItem("Analog Stack", 9);
-    waveform.setSelectedId(6);
-    carrierSynth.setWaveform(CarrierSynth::rich);
+    waveform.setSelectedId(2);
+    carrierSynth.setWaveform(CarrierSynth::saw);
     waveform.onChange = [this]
     {
         const auto selected = waveform.getSelectedId();
@@ -264,8 +264,8 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     carrierPreset.addItem("GM Strings", 9);
     carrierPreset.addItem("GM Choir", 10);
     carrierPreset.addItem("Custom", 11);
-    carrierPreset.setSelectedId(2, juce::dontSendNotification);
-    carrierPreset.setTooltip("Curated carrier designs. Rich PWM is the recommended starting point; GM profiles select a matching instrument from the loaded SoundFont.");
+    carrierPreset.setSelectedId(1, juce::dontSendNotification);
+    carrierPreset.setTooltip("Curated carrier designs. Saw is the preferred starting point, especially with harmonic-rich voice input; GM profiles select a matching instrument from the loaded SoundFont.");
     carrierPreset.onChange = [this]
     {
         const auto profile = carrierPreset.getSelectedId();
@@ -544,7 +544,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     addAndMakeVisible(testVoiceSelector);
 
     runSpeechTestButton.setClickingTogglesState(true);
-    runSpeechTestButton.setTooltip("Automatically configures the vocoder, selects Rich PWM, holds a C3 carrier note, and loops the selected speech file.");
+    runSpeechTestButton.setTooltip("Automatically configures the vocoder, selects the Saw carrier, holds a C3 carrier note, and loops the selected speech file.");
     runSpeechTestButton.onClick = [this]
     {
         if (runSpeechTestButton.getToggleState())
@@ -1040,7 +1040,7 @@ void MainComponent::startSpeechTest()
     if (!harmonizerTest)
     {
         carrierSource.setSelectedId(1, juce::sendNotificationSync);
-        carrierPreset.setSelectedId(2, juce::sendNotificationSync);
+        carrierPreset.setSelectedId(1, juce::sendNotificationSync);
         octave.setSelectedId(3, juce::sendNotificationSync);
         attackTime.setValue(1.0, juce::sendNotificationSync);
         releaseTime.setValue(10.0, juce::sendNotificationSync);
