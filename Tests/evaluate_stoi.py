@@ -175,7 +175,7 @@ def main() -> int:
             failures.append(stem)
             continue
 
-        for engine_name in ("classic", "lpc"):
+        for engine_name in ("classic", "lpc", "fft"):
             processed_path = RENDER_DIR / f"{stem}_{engine_name}.wav"
             if not processed_path.is_file():
                 print(f"ERROR: missing {engine_name} render for {stem}: {processed_path}",
@@ -268,16 +268,18 @@ def main() -> int:
         return 1
 
     by_key = {(row["speaker"], row["engine"]): row for row in rows}
-    print("\nLPC minus Classic (positive STOI/band values favour LPC):")
+    print("\nEngine deltas versus Classic (positive STOI/band values favour the candidate):")
     for speaker in ("ash", "nova"):
         classic = by_key[(speaker, "classic")]
-        lpc = by_key[(speaker, "lpc")]
-        print(
-            f"{speaker}: STOI {lpc['stoi_aligned'] - classic['stoi_aligned']:+.4f}; "
-            f"band-envelope {lpc['band_envelope_weighted'] - classic['band_envelope_weighted']:+.4f}; "
-            f"output level {lpc['output_to_input_rms_db'] - classic['output_to_input_rms_db']:+.2f} dB; "
-            f"peak {lpc['output_peak'] - classic['output_peak']:+.4f}"
-        )
+        for candidate_name in ("lpc", "fft"):
+            candidate = by_key[(speaker, candidate_name)]
+            print(
+                f"{speaker} / {candidate_name.upper()}: "
+                f"STOI {candidate['stoi_aligned'] - classic['stoi_aligned']:+.4f}; "
+                f"band-envelope {candidate['band_envelope_weighted'] - classic['band_envelope_weighted']:+.4f}; "
+                f"output level {candidate['output_to_input_rms_db'] - classic['output_to_input_rms_db']:+.2f} dB; "
+                f"peak {candidate['output_peak'] - classic['output_peak']:+.4f}"
+            )
 
     if rows:
         import csv
