@@ -40,6 +40,7 @@ private:
     int samplesSinceStart = 0;
     std::uint64_t sampleCounter = 0;
     double currentSampleRate = 44100.0;
+    float voiceGate = 0.0f;
     std::atomic<float> dryWet { 1.0f };
     std::atomic<float> outputGain { 1.0f };
 };
