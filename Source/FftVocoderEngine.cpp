@@ -30,6 +30,7 @@ void FftVocoderEngine::reset() noexcept
     writePosition = 0;
     samplesSinceStart = 0;
     sampleCounter = 0;
+    voiceGate = 0.0f;
 }
 
 float FftVocoderEngine::processSample(float voice, float carrier) noexcept
@@ -92,6 +93,13 @@ void FftVocoderEngine::processFrame() noexcept
         voiceMagnitude[static_cast<size_t>(bin)] = std::sqrt(real * real + imag * imag);
     }
 
+    double voiceEnergy = 0.0;
+    for (const auto sample : voiceInput)
+        voiceEnergy += static_cast<double>(sample) * sample;
+    const auto voiceRms = static_cast<float>(std::sqrt(voiceEnergy / frameSize));
+    const auto gateTarget = juce::jlimit(0.0f, 1.0f, (voiceRms - 0.0006f) / 0.0044f);
+    voiceGate += (gateTarget > voiceGate ? 0.55f : 0.22f) * (gateTarget - voiceGate);
+
     // Smooth over roughly 1/8 octave to suppress individual vocal harmonics
     // while retaining the broader formant peaks that distinguish vowels.
     for (int bin = 1; bin < binCount; ++bin)
@@ -130,7 +138,7 @@ void FftVocoderEngine::processFrame() noexcept
         // A compressed, normalized speech envelope shapes the carrier's own
         // complex spectrum. Carrier phase and harmonic structure are retained.
         const auto relativeEnvelope = smoothedEnvelope[static_cast<size_t>(bin)] * normalizer;
-        const auto shaping = juce::jlimit(0.08f, 3.5f,
+        const auto shaping = voiceGate * juce::jlimit(0.0f, 3.5f,
             std::pow(juce::jmax(0.0f, relativeEnvelope), 0.72f));
         const auto index = static_cast<size_t>(bin * 2);
         outputSpectrum[index] = carrierSpectrum[index] * shaping;
