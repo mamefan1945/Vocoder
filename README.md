@@ -171,7 +171,7 @@ For a simple harmonizer test:
 
 ## Automated speech test
 
-The main window includes a **Nova (female) / Ash (male)** selector and a **Run speech test** button. This is a repeatable vocoder test setup: it selects Vocoder mode, the internal carrier, the Rich PWM carrier profile, a held C3 note, 100% wet output, disables microphone/carrier monitoring, and loops the selected prerecorded voice through the vocoder.
+The main window includes a **Nova (female) / Ash (male)** selector and a **Run speech test** button. This is a repeatable vocoder test setup: it selects Vocoder mode, the internal carrier, the Saw carrier profile, a held C3 note, 100% wet output, disables microphone/carrier monitoring, and loops the selected prerecorded voice through the vocoder.
 
 Download the two WAV files supplied with the speech-test workflow and place them in either the app's `TestAudio` folder, beside `PrismaVox.exe`, or your Windows `Downloads` folder using these exact names:
 
