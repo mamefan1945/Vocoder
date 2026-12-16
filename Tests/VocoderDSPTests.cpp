@@ -788,7 +788,17 @@ bool testFftVocoderSignalIntegrity()
     std::cout << "FFT vocoder: RMS=" << rms << "; peak=" << peak
               << "; latency=" << FftVocoderEngine::latencySamples
               << "; finite=" << finite << '\n';
-    return finite && rms > 1.0e-5 && peak < 2.0f;
+    engine.reset();
+    float silentCarrierPeak = 0.0f;
+    for (int i = 0; i < 48000; ++i)
+    {
+        const auto carrier = 0.2f * std::sin(
+            2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float>(i) / 48000.0f);
+        silentCarrierPeak = juce::jmax(silentCarrierPeak,
+            std::abs(engine.processSample(0.0f, carrier)));
+    }
+    std::cout << "FFT silence gate peak=" << silentCarrierPeak << '\\n';
+    return finite && rms > 1.0e-5 && peak < 2.0f && silentCarrierPeak < 1.0e-6f;
 }
 
 bool renderFftReferenceSpeechFile(const juce::String& filename)
