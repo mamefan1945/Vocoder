@@ -1,5 +1,6 @@
 #include "VocoderEngine.h"
 #include "LpcVocoderEngine.h"
+#include "FftVocoderEngine.h"
 
 #include <algorithm>
 #include <array>
@@ -759,13 +760,113 @@ bool testPlosivePathRespondsToReferenceSpeech()
 #endif
 }
 
+bool testFftVocoderSignalIntegrity()
+{
+    FftVocoderEngine engine;
+    engine.prepare(48000.0);
+    engine.setDryWet(1.0f);
+    constexpr int sampleCount = 96000;
+    double energy = 0.0;
+    float peak = 0.0f;
+    bool finite = true;
+    for (int i = 0; i < sampleCount; ++i)
+    {
+        const auto t = static_cast<double>(i) / 48000.0;
+        const auto voice = 0.22f * (std::sin(2.0 * pi * 180.0 * t)
+            + 0.35f * std::sin(2.0 * pi * 720.0 * t));
+        const auto carrier = 0.18f * (std::sin(2.0 * pi * 110.0 * t)
+            + 0.5f * std::sin(2.0 * pi * 220.0 * t)
+            + 0.25f * std::sin(2.0 * pi * 330.0 * t)
+            + 0.125f * std::sin(2.0 * pi * 440.0 * t));
+        const auto output = engine.processSample(voice, carrier);
+        finite = finite && std::isfinite(output);
+        peak = std::max(peak, std::abs(output));
+        if (i > FftVocoderEngine::latencySamples)
+            energy += static_cast<double>(output) * output;
+    }
+    const auto rms = std::sqrt(energy / (sampleCount - FftVocoderEngine::latencySamples - 1));
+    std::cout << "FFT vocoder: RMS=" << rms << "; peak=" << peak
+              << "; latency=" << FftVocoderEngine::latencySamples
+              << "; finite=" << finite << '\n';
+    return finite && rms > 1.0e-5 && peak < 2.0f;
+}
+
+bool renderFftReferenceSpeechFile(const juce::String& filename)
+{
+#ifndef PRISMAVOX_TEST_AUDIO_DIR
+    juce::ignoreUnused(filename);
+    return true;
+#else
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const auto file = juce::File(PRISMAVOX_TEST_AUDIO_DIR).getChildFile(filename);
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels <= 0)
+        return false;
+    const auto sampleCount = static_cast<int>(juce::jmin<juce::int64>(
+        reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 120.0)));
+    const auto sampleRate = reader->sampleRate;
+    juce::AudioBuffer<float> input(1, sampleCount), processed(1, sampleCount);
+    if (!reader->read(&input, 0, sampleCount, 0, true, false))
+        return false;
+
+    FftVocoderEngine engine;
+    engine.prepare(sampleRate);
+    engine.setDryWet(1.0f);
+    engine.setOutputGain(1.0f);
+    double energy = 0.0;
+    float peak = 0.0f;
+    bool finite = true;
+    for (int i = 0; i < sampleCount; ++i)
+    {
+        const auto voice = input.getSample(0, i);
+        const auto phase = 2.0 * pi * 110.0 * static_cast<double>(i) / sampleRate;
+        const auto carrier = 0.13f * static_cast<float>(
+            std::sin(phase) + 0.5 * std::sin(2.0 * phase)
+            + 0.333333 * std::sin(3.0 * phase) + 0.25 * std::sin(4.0 * phase)
+            + 0.2 * std::sin(5.0 * phase));
+        const auto output = engine.processSample(voice, carrier);
+        processed.setSample(0, i, output);
+        finite = finite && std::isfinite(output);
+        peak = juce::jmax(peak, std::abs(output));
+        energy += static_cast<double>(output) * output;
+    }
+#ifdef PRISMAVOX_TEST_RENDER_DIR
+    const auto renderDirectory = juce::File(PRISMAVOX_TEST_RENDER_DIR);
+    if (renderDirectory.createDirectory().failed())
+        return false;
+    const auto renderFile = renderDirectory.getChildFile(
+        filename.upToLastOccurrenceOf(".", false, false) + "_fft.wav");
+    auto outputStream = std::unique_ptr<juce::FileOutputStream>(renderFile.createOutputStream());
+    if (outputStream == nullptr)
+        return false;
+    juce::WavAudioFormat wavFormat;
+    auto writer = std::unique_ptr<juce::AudioFormatWriter>(wavFormat.createWriterFor(
+        outputStream.get(), sampleRate, 1, 24, {}, 0));
+    if (writer == nullptr)
+        return false;
+    outputStream.release();
+    if (!writer->writeFromAudioSampleBuffer(processed, 0, sampleCount))
+        return false;
+    writer.reset();
+    std::cout << "FFT comparison render written: " << renderFile.getFullPathName() << '\n';
+#endif
+    const auto rms = std::sqrt(energy / juce::jmax(1, sampleCount));
+    std::cout << "FFT speech " << filename << ": RMS=" << rms
+              << "; peak=" << peak << "; finite=" << finite << '\n';
+    return finite && rms > 1.0e-6 && peak < 2.0f;
+#endif
+}
+
 bool testReferenceSpeechCorpus()
 {
     const auto ash = testReferenceSpeechFile("vocoder_test_ash.wav");
     const auto nova = testReferenceSpeechFile("vocoder_test_nova.wav");
     const auto lpcAsh = renderLpcReferenceSpeechFile("vocoder_test_ash.wav");
     const auto lpcNova = renderLpcReferenceSpeechFile("vocoder_test_nova.wav");
-    return ash && nova && lpcAsh && lpcNova;
+    const auto fftAsh = renderFftReferenceSpeechFile("vocoder_test_ash.wav");
+    const auto fftNova = renderFftReferenceSpeechFile("vocoder_test_nova.wav");
+    return ash && nova && lpcAsh && lpcNova && fftAsh && fftNova;
 }
 
 }
@@ -779,6 +880,7 @@ int main()
     passed = testSampleRatesAndBlockSizes() && passed;
     passed = testConfigurationChangesRemainFinite() && passed;
     passed = testLpcVocoderSignalIntegrity() && passed;
+    passed = testFftVocoderSignalIntegrity() && passed;
     passed = testLpcSilentCarrierGate() && passed;
     passed = testUnvoicedDetectorUsesBothCues() && passed;
     passed = testPlosiveBurstIsTransientOnly() && passed;
