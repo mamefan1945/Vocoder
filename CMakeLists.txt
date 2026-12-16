@@ -96,6 +96,8 @@ target_sources(PrismaVox PRIVATE
     Source/VocoderEngine.cpp
     Source/LpcVocoderEngine.h
     Source/LpcVocoderEngine.cpp
+    Source/FftVocoderEngine.h
+    Source/FftVocoderEngine.cpp
 )
 
 if(WIN32)
@@ -188,6 +190,8 @@ target_sources(VocoderDSPTests PRIVATE
     Source/VocoderEngine.cpp
     Source/LpcVocoderEngine.h
     Source/LpcVocoderEngine.cpp
+    Source/FftVocoderEngine.h
+    Source/FftVocoderEngine.cpp
 )
 target_compile_definitions(VocoderDSPTests PRIVATE
     JUCE_WEB_BROWSER=0
