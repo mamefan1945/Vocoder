@@ -39,6 +39,8 @@ private:
 
 #include <thread>
 #include <vector>
+#include <memory>
+#include <cstdint>
 
 class DotMatrixLcdLabel final : public juce::Label
 {
@@ -59,7 +61,7 @@ public:
     void paint(juce::Graphics& graphics) override;
     void resized() override;
     void selectModeForUiCapture(int mode);
-    int getPreferredContentHeight() const noexcept { return 820; }
+    int getPreferredContentHeight() const noexcept { return 850; }
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged(bool isKeyDown, juce::Component* originatingComponent) override;
 
@@ -135,6 +137,9 @@ private:
     void sliderValueChanged(juce::Slider* slider) override;
     void timerCallback() override;
     void selectMidiInput();
+    void chooseHarmonyMidi();
+    void startHarmonyMidiPlayback();
+    void stopHarmonyMidiPlayback();
     void resetExternalMidiState();
     void refreshMidiInputs();
     void initializeAudioAndInstruments();
@@ -183,6 +188,12 @@ private:
     juce::ComboBox carrierSource;
     juce::ComboBox midiInput;
     juce::TextButton refreshMidiButton { "Refresh" };
+    juce::Label harmonyMidiLabel;
+    juce::TextButton loadHarmonyMidiButton { "Load harmony MIDI..." };
+    juce::TextButton playHarmonyMidiButton { "Play MIDI" };
+    juce::TextButton stopHarmonyMidiButton { "Stop MIDI" };
+    juce::Label harmonyMidiFileLabel;
+    std::unique_ptr<juce::FileChooser> harmonyMidiFileChooser;
     juce::Label presetLabel;
     juce::TextButton savePresetButton { "Save preset..." };
     juce::TextButton loadPresetButton { "Load preset..." };
@@ -210,6 +221,21 @@ private:
     juce::AudioBuffer<float> testAudioBuffer;
     juce::MidiMessageSequence vocalMidiSequence;
     int vocalMidiEventIndex = 0;
+    struct HarmonyMidiEvent
+    {
+        double timeSeconds = 0.0;
+        juce::MidiMessage message;
+    };
+    using HarmonyMidiEventList = std::vector<HarmonyMidiEvent>;
+    std::shared_ptr<const HarmonyMidiEventList> harmonyMidiEvents;
+    std::shared_ptr<const HarmonyMidiEventList> audioThreadHarmonyMidiEvents;
+    size_t audioThreadHarmonyMidiEventIndex = 0;
+    uint64_t audioThreadHarmonyMidiGeneration = 0;
+    std::atomic<uint64_t> harmonyMidiGeneration { 0 };
+    std::atomic<bool> harmonyMidiPlaying { false };
+    std::atomic<uint64_t> harmonyMidiStartSample { 0 };
+    std::atomic<uint64_t> audioSamplePosition { 0 };
+    std::atomic<double> audioSampleRate { 44100.0 };
     double lastVocalMidiPosition = -1.0;
     bool useVocalMidiTest = false;
     juce::Label modeLabel;

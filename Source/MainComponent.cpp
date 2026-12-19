@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+#include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -150,7 +152,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     // when the on-screen piano itself owns focus.
     keyboardComponent.clearKeyMappings();
     addKeyListener(this);
-    setSize(1380, 790);
+    setSize(1380, 850);
     testAudioFormats.registerBasicFormats();
     testAudioReadAheadThread.startThread();
 
@@ -185,6 +187,8 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
         engineDisplay.setColour(juce::Label::textColourId,
             mode == 2 && vocoderEngineSelector.getSelectedId() == 2
                 ? juce::Colour(0xffffffff) : juce::Colour(0xffffffff));
+        if (mode != 3 && harmonyMidiPlaying.load(std::memory_order_relaxed))
+            stopHarmonyMidiPlayback();
         updateModeControls();
     };
     addAndMakeVisible(processingMode);
@@ -226,6 +230,24 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     refreshMidiButton.setTooltip("Rescan Windows MIDI inputs. Connect the keyboard first, then refresh if it is not listed.");
     refreshMidiButton.onClick = [this] { refreshMidiInputs(); };
     addAndMakeVisible(refreshMidiButton);
+
+    harmonyMidiLabel.setText("Harmony MIDI", juce::dontSendNotification);
+    addAndMakeVisible(harmonyMidiLabel);
+    loadHarmonyMidiButton.setTooltip("Load a MIDI file. Its note-on/note-off events control the harmonizer while the microphone remains the live vocal source.");
+    loadHarmonyMidiButton.onClick = [this] { chooseHarmonyMidi(); };
+    addAndMakeVisible(loadHarmonyMidiButton);
+    playHarmonyMidiButton.setEnabled(false);
+    playHarmonyMidiButton.onClick = [this] { startHarmonyMidiPlayback(); };
+    addAndMakeVisible(playHarmonyMidiButton);
+    stopHarmonyMidiButton.setEnabled(false);
+    stopHarmonyMidiButton.onClick = [this] { stopHarmonyMidiPlayback(); };
+    addAndMakeVisible(stopHarmonyMidiButton);
+    harmonyMidiFileLabel.setText("No harmony MIDI loaded", juce::dontSendNotification);
+    harmonyMidiFileLabel.setColour(juce::Label::textColourId, juce::Colour(0xffaab8ca));
+    harmonyMidiFileLabel.setJustificationType(juce::Justification::centredLeft);
+    harmonyMidiFileLabel.setTooltip("Loaded MIDI file used only as the harmonizer's note controller; no MIDI instrument audio is played.");
+    addAndMakeVisible(harmonyMidiFileLabel);
+
     waveformLabel.setText("Carrier type", juce::dontSendNotification);
     addAndMakeVisible(waveformLabel);
     carrierPresetLabel.setText("Profile", juce::dontSendNotification);
@@ -846,6 +868,11 @@ void MainComponent::updateModeControls()
     show(midiLabel, hasKeyboard);
     show(midiInput, hasKeyboard);
     show(refreshMidiButton, hasKeyboard);
+    show(harmonyMidiLabel, harmonizerMode);
+    show(loadHarmonyMidiButton, harmonizerMode);
+    show(playHarmonyMidiButton, harmonizerMode);
+    show(stopHarmonyMidiButton, harmonizerMode);
+    show(harmonyMidiFileLabel, harmonizerMode);
     show(octaveLabel, hasKeyboard);
     show(octave, hasKeyboard);
     show(harmonizerAlgorithmLabel, harmonizerMode);
@@ -1236,6 +1263,130 @@ void MainComponent::refreshMidiInputs()
         + juce::String(devices.size()));
 }
 
+void MainComponent::chooseHarmonyMidi()
+{
+    harmonyMidiFileChooser = std::make_unique<juce::FileChooser>(
+        "Choose harmony MIDI file", juce::File{}, "*.mid;*.midi");
+    harmonyMidiFileChooser->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis = juce::Component::SafePointer<MainComponent>(this)](const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+            const auto file = chooser.getResult();
+            if (file == juce::File{})
+                return;
+
+            safeThis->stopHarmonyMidiPlayback();
+            juce::FileInputStream stream(file);
+            juce::MidiFile midiFile;
+            if (!stream.openedOk() || !midiFile.readFrom(stream))
+            {
+                safeThis->statusLabel.setText("Could not read MIDI file: " + file.getFileName(),
+                                              juce::dontSendNotification);
+                return;
+            }
+
+            midiFile.convertTimestampTicksToSeconds();
+            auto events = std::make_shared<HarmonyMidiEventList>();
+            double lastEventTime = 0.0;
+            for (int track = 0; track < midiFile.getNumTracks(); ++track)
+            {
+                const auto* sequence = midiFile.getTrack(track);
+                if (sequence == nullptr)
+                    continue;
+                for (int index = 0; index < sequence->getNumEvents(); ++index)
+                {
+                    const auto* event = sequence->getEventPointer(index);
+                    if (event == nullptr)
+                        continue;
+                    const auto& message = event->message;
+                    if (!message.isNoteOn() && !message.isNoteOff())
+                        continue;
+                    const auto time = juce::jmax(0.0, message.getTimeStamp());
+                    events->push_back({ time, message });
+                    lastEventTime = juce::jmax(lastEventTime, time);
+                }
+            }
+
+            if (events->empty())
+            {
+                safeThis->statusLabel.setText("The MIDI file contains no note-on/note-off events.",
+                                              juce::dontSendNotification);
+                return;
+            }
+
+            std::stable_sort(events->begin(), events->end(),
+                [](const HarmonyMidiEvent& a, const HarmonyMidiEvent& b)
+                {
+                    return a.timeSeconds < b.timeSeconds;
+                });
+
+            // The harmonizer consumes note-on/note-off events, not CC 123.
+            // Explicitly close any notes still held at the end of the file.
+            std::array<std::array<int, 128>, 16> heldNotes {};
+            for (const auto& event : *events)
+            {
+                const auto channel = juce::jlimit(0, 15, event.message.getChannel() - 1);
+                const auto note = juce::jlimit(0, 127, event.message.getNoteNumber());
+                if (event.message.isNoteOn())
+                    ++heldNotes[static_cast<size_t>(channel)][static_cast<size_t>(note)];
+                else if (event.message.isNoteOff())
+                    heldNotes[static_cast<size_t>(channel)][static_cast<size_t>(note)] =
+                        juce::jmax(0, heldNotes[static_cast<size_t>(channel)][static_cast<size_t>(note)] - 1);
+            }
+            for (int channel = 1; channel <= 16; ++channel)
+                for (int note = 0; note < 128; ++note)
+                    for (int held = 0; held < heldNotes[static_cast<size_t>(channel - 1)][static_cast<size_t>(note)]; ++held)
+                        events->push_back({ lastEventTime + 0.05,
+                            juce::MidiMessage::noteOff(channel, note) });
+            std::stable_sort(events->begin(), events->end(),
+                [](const HarmonyMidiEvent& a, const HarmonyMidiEvent& b)
+                {
+                    return a.timeSeconds < b.timeSeconds;
+                });
+
+            std::shared_ptr<const HarmonyMidiEventList> immutableEvents = events;
+            std::atomic_store_explicit(&safeThis->harmonyMidiEvents, immutableEvents,
+                                       std::memory_order_release);
+            safeThis->harmonyMidiGeneration.fetch_add(1, std::memory_order_relaxed);
+            safeThis->harmonyMidiFileLabel.setText(file.getFileName(), juce::dontSendNotification);
+            safeThis->playHarmonyMidiButton.setEnabled(true);
+            safeThis->stopHarmonyMidiButton.setEnabled(false);
+            safeThis->statusLabel.setText("Harmony MIDI loaded: " + file.getFileName()
+                + " | MIDI notes control harmony; microphone remains the vocal source",
+                juce::dontSendNotification);
+        });
+}
+
+void MainComponent::startHarmonyMidiPlayback()
+{
+    const auto events = std::atomic_load_explicit(&harmonyMidiEvents, std::memory_order_acquire);
+    if (events == nullptr || events->empty())
+        return;
+
+    for (int channel = 1; channel <= 16; ++channel)
+        keyboardState.allNotesOff(channel);
+    harmonyMidiStartSample.store(audioSamplePosition.load(std::memory_order_relaxed),
+                                 std::memory_order_relaxed);
+    harmonyMidiGeneration.fetch_add(1, std::memory_order_relaxed);
+    harmonyMidiPlaying.store(true, std::memory_order_release);
+    statusLabel.setText("Harmony MIDI playing | Sing into the microphone",
+                        juce::dontSendNotification);
+    playHarmonyMidiButton.setEnabled(false);
+    stopHarmonyMidiButton.setEnabled(true);
+}
+
+void MainComponent::stopHarmonyMidiPlayback()
+{
+    harmonyMidiPlaying.store(false, std::memory_order_release);
+    harmonyMidiGeneration.fetch_add(1, std::memory_order_relaxed);
+    for (int channel = 1; channel <= 16; ++channel)
+        keyboardState.allNotesOff(channel);
+    playHarmonyMidiButton.setEnabled(std::atomic_load(&harmonyMidiEvents) != nullptr);
+    stopHarmonyMidiButton.setEnabled(false);
+}
+
 void MainComponent::selectMidiInput()
 {
     if (activeMidiIdentifier.isNotEmpty())
@@ -1477,6 +1628,19 @@ void MainComponent::resized()
         midiInput.setBounds(row.removeFromLeft(240));
         row.removeFromLeft(8);
         refreshMidiButton.setBounds(row.removeFromLeft(82));
+    }
+    if (harmonizerMode)
+    {
+        area.removeFromTop(v(5));
+        row = area.removeFromTop(v(30));
+        harmonyMidiLabel.setBounds(row.removeFromLeft(105));
+        loadHarmonyMidiButton.setBounds(row.removeFromLeft(150));
+        row.removeFromLeft(5);
+        playHarmonyMidiButton.setBounds(row.removeFromLeft(82));
+        row.removeFromLeft(5);
+        stopHarmonyMidiButton.setBounds(row.removeFromLeft(82));
+        row.removeFromLeft(8);
+        harmonyMidiFileLabel.setBounds(row);
     }
     if (vocoderMode)
     {
@@ -1889,6 +2053,10 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
 
 void MainComponent::timerCallback()
 {
+    const auto midiPlaying = harmonyMidiPlaying.load(std::memory_order_relaxed);
+    playHarmonyMidiButton.setEnabled(!midiPlaying && std::atomic_load(&harmonyMidiEvents) != nullptr);
+    stopHarmonyMidiButton.setEnabled(midiPlaying);
+
     if (speechTestRunning && useVocalMidiTest && vocalMidiSequence.getNumEvents() > 0)
     {
         const auto position = testAudioTransport.getCurrentPosition();
@@ -2020,6 +2188,8 @@ void MainComponent::audioDeviceAboutToStart(juce::AudioIODevice* device)
                              : juce::String(" | null device")));
     if (device != nullptr)
     {
+        audioSampleRate.store(device->getCurrentSampleRate(), std::memory_order_relaxed);
+        audioSamplePosition.store(0, std::memory_order_relaxed);
         writeStartupTrace("Preparing MIDI collector and test transport");
         externalMidiCollector.reset(device->getCurrentSampleRate());
         testAudioTransport.prepareToPlay(device->getCurrentBufferSizeSamples(), device->getCurrentSampleRate());
@@ -2098,9 +2268,42 @@ void MainComponent::audioDeviceIOCallbackWithContext(const float* const* inputCh
         return;
     }
 
+    const auto blockStartSample = audioSamplePosition.fetch_add(
+        static_cast<uint64_t>(numSamples), std::memory_order_relaxed);
     synthBuffer.clear();
     midiBuffer.clear();
     externalMidiCollector.removeNextBlockOfMessages(midiBuffer, numSamples);
+
+    const auto clipEvents = std::atomic_load_explicit(&harmonyMidiEvents, std::memory_order_acquire);
+    const auto clipGeneration = harmonyMidiGeneration.load(std::memory_order_relaxed);
+    if (clipEvents != audioThreadHarmonyMidiEvents
+        || clipGeneration != audioThreadHarmonyMidiGeneration)
+    {
+        audioThreadHarmonyMidiEvents = clipEvents;
+        audioThreadHarmonyMidiEventIndex = 0;
+        audioThreadHarmonyMidiGeneration = clipGeneration;
+    }
+    if (harmonyMidiPlaying.load(std::memory_order_acquire)
+        && audioThreadHarmonyMidiEvents != nullptr)
+    {
+        const auto sampleRate = juce::jmax(1.0, audioSampleRate.load(std::memory_order_relaxed));
+        const auto playbackStart = harmonyMidiStartSample.load(std::memory_order_relaxed);
+        const auto blockEndSample = blockStartSample + static_cast<uint64_t>(numSamples);
+        while (audioThreadHarmonyMidiEventIndex < audioThreadHarmonyMidiEvents->size())
+        {
+            const auto& event = (*audioThreadHarmonyMidiEvents)[audioThreadHarmonyMidiEventIndex];
+            const auto eventSample = playbackStart
+                + static_cast<uint64_t>(std::llround(event.timeSeconds * sampleRate));
+            if (eventSample >= blockEndSample)
+                break;
+            const auto sampleOffset = static_cast<int>(eventSample <= blockStartSample
+                ? 0 : eventSample - blockStartSample);
+            midiBuffer.addEvent(event.message, sampleOffset);
+            ++audioThreadHarmonyMidiEventIndex;
+        }
+        if (audioThreadHarmonyMidiEventIndex >= audioThreadHarmonyMidiEvents->size())
+            harmonyMidiPlaying.store(false, std::memory_order_release);
+    }
     keyboardState.processNextMidiBuffer(midiBuffer, 0, numSamples, true);
     if (useSoundFontCarrier.load(std::memory_order_relaxed))
         soundFontEngine.renderNextBlock(synthBuffer, midiBuffer);

@@ -37,6 +37,7 @@ The application is a standalone Windows x64 program. The DSP engines are separat
 - Bundled GeneralUser GS SoundFont, plus support for loading another SF2 file.
 - On-screen keyboard covering MIDI notes 36–108 (C2–C8).
 - External MIDI input selection.
+- Load and play a MIDI file as a dedicated harmonizer-note controller, independent of the live microphone input.
 - Octave shift from -2 to +2 octaves.
 - Output level, dry/wet control, input/output peak meters, microphone monitor, and carrier preview.
 - Windows x64 build through GitHub Actions.
@@ -96,6 +97,7 @@ When using speakers, the microphone can pick up the processed output and feed it
 | **Processing** | Select Pass-through, Vocoder, or Harmonizer. |
 | **Carrier** | Select the internal MIDI synth or external audio input 2. Used by the vocoder. |
 | **MIDI input** | Select a connected MIDI input, or No MIDI input to use only the on-screen keyboard. |
+| **Harmony MIDI** (Harmonizer mode) | Load a .mid/.midi file, then Play MIDI. Its note-on/note-off events control the harmony pitches; the file's instrument sounds are not played. The live microphone remains the vocal source. |
 | **Carrier type** | Select an oscillator waveform (including the experimental Analog Stack) or SoundFont (GM). |
 | **Instrument** | Select a preset from the loaded SoundFont. Visible when SoundFont (GM) is selected. |
 | **Load SF2...** | Load another SoundFont file. |
@@ -133,6 +135,15 @@ The lock feature is useful for holding a chord while speaking or singing into th
 4. Select **Harmonizer** and play notes. Hold multiple keys for a chord; release keys to stop their harmony voices.
 
 For an Alesis Recital, connect its USB port directly to the computer with a USB data cable. Windows should enumerate it as a MIDI input device; it does not send audio to the application over USB. If it does not appear, check Windows Device Manager, verify that the cable supports data (not charging only), reconnect the keyboard, and click **Refresh**.
+
+### Using a MIDI file to control harmonies
+
+1. Select **Harmonizer**.
+2. Click **Load harmony MIDI...** and choose a Standard MIDI File (.mid or .midi).
+3. Click **Play MIDI**, then sing into the live microphone in time with the arrangement.
+4. Click **Stop MIDI** to release all harmony notes.
+
+The file's note-on and note-off events are scheduled against the audio sample clock and routed to the same MIDI-note state as a keyboard controller. All MIDI tracks in a Type 0 or Type 1 file are read; their note events are combined for polyphonic harmony control. The file is not rendered through the internal synth or SoundFont. Only the MIDI pitches control the harmonizer; the microphone supplies the voice waveform, articulation, and vocal character. Multiple simultaneous MIDI notes create multiple independent harmony voices. The existing harmonizer pitch-shifting and formant-preservation processing is used unchanged.
 
 Incoming MIDI note-on and note-off messages are routed into the same keyboard/MIDI state used by the on-screen keyboard. Note velocity controls the level of each harmonizer voice and the internal/SoundFont carrier note. MIDI pitch bend is supported with a ±2-semitone range; in Harmonizer mode it smoothly bends all active harmony voices, and in carrier-synth mode it bends active oscillator voices. The harmonizer supports up to eight simultaneous note voices. The internal vocoder carrier synthesizer has 16 voices.
 
