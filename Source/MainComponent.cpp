@@ -1290,18 +1290,52 @@ void MainComponent::chooseHarmonyMidi()
             midiFile.convertTimestampTicksToSeconds();
             auto events = std::make_shared<HarmonyMidiEventList>();
             double lastEventTime = 0.0;
+            int harmonyTrack = -1;
+            int noteBearingTrackCount = 0;
             for (int track = 0; track < midiFile.getNumTracks(); ++track)
             {
                 const auto* sequence = midiFile.getTrack(track);
                 if (sequence == nullptr)
                     continue;
+                bool containsNotes = false;
                 for (int index = 0; index < sequence->getNumEvents(); ++index)
                 {
                     const auto* event = sequence->getEventPointer(index);
+                    if (event != nullptr
+                        && (event->message.isNoteOn() || event->message.isNoteOff())
+                        && event->message.getChannel() != 10)
+                    {
+                        containsNotes = true;
+                        break;
+                    }
+                }
+                if (containsNotes)
+                {
+                    harmonyTrack = track;
+                    ++noteBearingTrackCount;
+                }
+            }
+
+            if (noteBearingTrackCount != 1)
+            {
+                safeThis->statusLabel.setText(noteBearingTrackCount == 0
+                    ? "No pitched harmony-note track found in the MIDI file."
+                    : "This MIDI has multiple note tracks. Export the harmony notes as one track, without accompaniment or drums.",
+                    juce::dontSendNotification);
+                return;
+            }
+
+            const auto* harmonySequence = midiFile.getTrack(harmonyTrack);
+            if (harmonySequence != nullptr)
+            {
+                for (int index = 0; index < harmonySequence->getNumEvents(); ++index)
+                {
+                    const auto* event = harmonySequence->getEventPointer(index);
                     if (event == nullptr)
                         continue;
                     const auto& message = event->message;
-                    if (!message.isNoteOn() && !message.isNoteOff())
+                    if ((!message.isNoteOn() && !message.isNoteOff())
+                        || message.getChannel() == 10)
                         continue;
                     const auto time = juce::jmax(0.0, message.getTimeStamp());
                     events->push_back({ time, message });
