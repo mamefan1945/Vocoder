@@ -105,22 +105,17 @@ private:
     class MidiInputRouter final : public juce::MidiInputCallback
     {
     public:
-        MidiInputRouter(juce::MidiKeyboardState& state, juce::MidiMessageCollector& collector)
-            : keyboardState(state), midiCollector(collector) {}
+        explicit MidiInputRouter(juce::MidiMessageCollector& collector)
+            : midiCollector(collector) {}
         void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) override
         {
-            keyboardState.processNextMidiEvent(message);
-            // MidiKeyboardState tracks note keys, but does not forward the full
-            // MIDI performance stream. Queue supported non-note messages so
-            // FluidSynth receives controllers, program changes and expression.
-            // Note-on/off are already emitted by keyboardState into the block.
-            if (message.isController() || message.isPitchWheel()
-                || message.isProgramChange() || message.isChannelPressure()
-                || message.isAftertouch())
-                midiCollector.addMessageToQueue(message);
+            // Queue the complete incoming performance stream. The audio callback
+            // then passes it through MidiKeyboardState::processNextMidiBuffer(),
+            // which updates the on-screen keys and preserves the original note
+            // events for the carrier synth in the same block.
+            midiCollector.addMessageToQueue(message);
         }
     private:
-        juce::MidiKeyboardState& keyboardState;
         juce::MidiMessageCollector& midiCollector;
     };
 
