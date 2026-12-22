@@ -130,7 +130,7 @@ void MainComponent::LockableMidiKeyboard::mouseUp(const juce::MouseEvent& event)
 
 MainComponent::MainComponent(std::function<void()> onStartupComplete)
     : deviceSelector(deviceManager, 1, 2, 0, 2, false, false, true, false),
-      midiInputRouter(keyboardState, externalMidiCollector),
+      midiInputRouter(externalMidiCollector),
       keyboardComponent(keyboardState),
       startupCompleteCallback(onStartupComplete)
 {
