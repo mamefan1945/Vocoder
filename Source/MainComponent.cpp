@@ -2420,32 +2420,47 @@ void MainComponent::processAudio(const float* const* inputChannelData,
         if (vocoderEnabled)
         {
             const auto carrier = carrierReady ? synth : 0.0f;
-            // Keep both algorithms warm so engine changes do not expose stale
-            // analysis state. A 10 ms equal-power transition avoids a hard click.
-            const auto filterbank = vocoder.processSample(voice, external, externalCarrier, carrier);
-            const auto sourceFilter = lpcVocoder.processSample(voice,
-                externalCarrier ? external : carrier);
-            const auto fftOutput = fftVocoder.processSample(voice,
-                externalCarrier ? external : carrier);
-            const auto requestedEngine = selectedVocoderEngine.load(std::memory_order_relaxed);
+            const auto requestedEngine = juce::jlimit(0, 2,
+                selectedVocoderEngine.load(std::memory_order_relaxed));
             if (requestedEngine != audioCurrentVocoderEngine)
             {
                 audioPreviousVocoderEngine = audioCurrentVocoderEngine;
                 audioCurrentVocoderEngine = requestedEngine;
                 audioVocoderCrossfadePosition = 0;
+
+                // Inactive engines are no longer run in the background. Clear
+                // the incoming engine before its first sample so old state from
+                // a previous selection cannot leak into this transition.
+                if (audioCurrentVocoderEngine == 0) vocoder.reset();
+                else if (audioCurrentVocoderEngine == 1) lpcVocoder.reset();
+                else fftVocoder.reset();
             }
-            const auto alpha = juce::jlimit(0.0f, 1.0f,
-                static_cast<float>(audioVocoderCrossfadePosition)
-                / static_cast<float>(audioVocoderCrossfadeLength));
-            const auto selectOutput = [filterbank, sourceFilter, fftOutput](int index)
+
+            const auto processSelectedEngine = [this, voice, external, externalCarrier, carrier](int index)
             {
-                return index == 0 ? filterbank : (index == 1 ? sourceFilter : fftOutput);
+                if (index == 0)
+                    return vocoder.processSample(voice, external, externalCarrier, carrier);
+                if (index == 1)
+                    return lpcVocoder.processSample(voice, externalCarrier ? external : carrier);
+                return fftVocoder.processSample(voice, externalCarrier ? external : carrier);
             };
-            const auto oldOutput = selectOutput(audioPreviousVocoderEngine);
-            const auto newOutput = selectOutput(audioCurrentVocoderEngine);
-            vocoderOutput = oldOutput * (1.0f - alpha) + newOutput * alpha;
+
             if (audioVocoderCrossfadePosition < audioVocoderCrossfadeLength)
+            {
+                // Only the outgoing and incoming engines run during the brief
+                // transition. Steady-state processing runs exactly one engine.
+                const auto oldOutput = processSelectedEngine(audioPreviousVocoderEngine);
+                const auto newOutput = processSelectedEngine(audioCurrentVocoderEngine);
+                const auto alpha = juce::jlimit(0.0f, 1.0f,
+                    static_cast<float>(audioVocoderCrossfadePosition)
+                    / static_cast<float>(audioVocoderCrossfadeLength));
+                vocoderOutput = oldOutput * (1.0f - alpha) + newOutput * alpha;
                 ++audioVocoderCrossfadePosition;
+            }
+            else
+            {
+                vocoderOutput = processSelectedEngine(audioCurrentVocoderEngine);
+            }
         }
         const auto harmonizerOutput = harmonizerEnabled
             ? harmonizerBuffer.getReadPointer(0)[sample]
