@@ -77,12 +77,12 @@ void HarmonizerEngine::setPitchRecoveryMs(float milliseconds) noexcept
     pitchRecoveryMs.store(juce::jlimit(50.0f, 1000.0f, milliseconds), std::memory_order_relaxed);
 }
 
-void HarmonizerEngine::setVoiceGain(int voiceIndex, float gain) noexcept
+void HarmonizerEngine::setVoiceFormantBlend(int voiceIndex, float amount) noexcept
 {
     if (voiceIndex < 0 || voiceIndex >= voiceCount)
         return;
-    voiceGains[static_cast<size_t>(voiceIndex)].store(
-        juce::jlimit(0.0f, 2.0f, gain), std::memory_order_relaxed);
+    voiceFormantBlends[static_cast<size_t>(voiceIndex)].store(
+        juce::jlimit(0.0f, 1.5f, amount), std::memory_order_relaxed);
 }
 
 void HarmonizerEngine::reset() noexcept
@@ -1193,8 +1193,11 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
                         voice.formantState[static_cast<size_t>(coefficient - 1)];
                 voice.formantState[0] = reconstructed;
             }
+            const auto voiceIndex = static_cast<size_t>(&voice - voices.data());
+            const auto voiceFormantBlend = formantBlend
+                * voiceFormantBlends[voiceIndex].load(std::memory_order_relaxed);
             const auto formantOutput = getAlgorithm() == Algorithm::timeDomain
-                ? psola : psola + (reconstructed - psola) * formantBlend;
+                ? psola : psola + (reconstructed - psola) * voiceFormantBlend;
             if (getAlgorithm() != Algorithm::timeDomain)
             {
                 publishedFdReconstructedPeak.store(juce::jmax(publishedFdReconstructedPeak.load(std::memory_order_relaxed), std::abs(formantOutput)), std::memory_order_relaxed);
@@ -1208,9 +1211,7 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             voice.grainBlend += (targetGrainBlend - voice.grainBlend)
                 * (hasPsolaGrain ? grainBlendAttack : grainBlendRelease);
 
-            const auto voiceIndex = static_cast<size_t>(&voice - voices.data());
-            const auto voiceGain = voiceGains[voiceIndex].load(std::memory_order_relaxed);
-            const auto voiceLevel = voice.velocity * voice.envelope * voiceGain;
+            const auto voiceLevel = voice.velocity * voice.envelope;
             voicedHarmony += formantOutput * voice.grainBlend * voiceLevel;
             grainFallbackGain = juce::jmax(grainFallbackGain,
                 voiceLevel * (1.0f - voice.grainBlend));
