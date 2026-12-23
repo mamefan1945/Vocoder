@@ -18,7 +18,7 @@ public:
     void setPitchSensitivity(float amount) noexcept;
     void setPitchHoldMs(float milliseconds) noexcept;
     void setPitchRecoveryMs(float milliseconds) noexcept;
-    void setVoiceGain(int voiceIndex, float gain) noexcept;
+    void setVoiceFormantBlend(int voiceIndex, float amount) noexcept;
     float getDetectedPitchHz() const noexcept { return publishedPitchHz.load(std::memory_order_relaxed); }
     float getPitchConfidence() const noexcept { return publishedPitchConfidence.load(std::memory_order_relaxed); }
     float getGrainCoverage() const noexcept { return publishedGrainCoverage.load(std::memory_order_relaxed); }
@@ -71,7 +71,7 @@ private:
     static constexpr int fdFftSize = 1 << fdFftOrder;
     juce::dsp::FFT fdPsolaFft { fdFftOrder };
     std::array<PitchVoice, voiceCount> voices {};
-    std::array<std::atomic<float>, voiceCount> voiceGains {
+    std::array<std::atomic<float>, voiceCount> voiceFormantBlends {
         1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<float, inputRingSize> inputHistory {};
     std::array<float, inputRingSize> residualHistory {};
