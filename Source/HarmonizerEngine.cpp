@@ -77,6 +77,14 @@ void HarmonizerEngine::setPitchRecoveryMs(float milliseconds) noexcept
     pitchRecoveryMs.store(juce::jlimit(50.0f, 1000.0f, milliseconds), std::memory_order_relaxed);
 }
 
+void HarmonizerEngine::setVoiceGain(int voiceIndex, float gain) noexcept
+{
+    if (voiceIndex < 0 || voiceIndex >= voiceCount)
+        return;
+    voiceGains[static_cast<size_t>(voiceIndex)].store(
+        juce::jlimit(0.0f, 2.0f, gain), std::memory_order_relaxed);
+}
+
 void HarmonizerEngine::reset() noexcept
 {
     for (auto& voice : voices)
@@ -1200,7 +1208,9 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             voice.grainBlend += (targetGrainBlend - voice.grainBlend)
                 * (hasPsolaGrain ? grainBlendAttack : grainBlendRelease);
 
-            const auto voiceLevel = voice.velocity * voice.envelope;
+            const auto voiceIndex = static_cast<size_t>(&voice - voices.data());
+            const auto voiceGain = voiceGains[voiceIndex].load(std::memory_order_relaxed);
+            const auto voiceLevel = voice.velocity * voice.envelope * voiceGain;
             voicedHarmony += formantOutput * voice.grainBlend * voiceLevel;
             grainFallbackGain = juce::jmax(grainFallbackGain,
                 voiceLevel * (1.0f - voice.grainBlend));
