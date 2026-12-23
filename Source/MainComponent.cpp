@@ -453,9 +453,13 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     filterBandCount.addItem("32", 2);
     filterBandCount.addItem("40", 3);
     filterBandCount.addItem("48", 4);
-    filterBandCount.addItem("56", 5);
-    filterBandCount.setSelectedId(3, juce::dontSendNotification);
-    filterBandCount.setTooltip("Number of logarithmically spaced analysis and synthesis bands.");
+    filterBandCount.addItem("56 (High detail)", 5);
+    // Use the highest-resolution matched filterbank by default. This gives
+    // more independent spectral regions for vowel formants and consonants;
+    // the selected-engine-only audio path keeps the additional work bounded.
+    filterBandCount.setSelectedId(5, juce::dontSendNotification);
+    vocoder.setBandCount(56);
+    filterBandCount.setTooltip("Number of logarithmically spaced analysis and synthesis bands. 56 provides the most detailed speech envelope.");
     filterBandCount.onChange = [this]
     {
         const int counts[] { 24, 32, 40, 48, 56 };
