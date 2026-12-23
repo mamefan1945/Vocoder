@@ -71,7 +71,8 @@ private:
     static constexpr int fdFftSize = 1 << fdFftOrder;
     juce::dsp::FFT fdPsolaFft { fdFftOrder };
     std::array<PitchVoice, voiceCount> voices {};
-    std::array<std::atomic<float>, voiceCount> voiceGains {};
+    std::array<std::atomic<float>, voiceCount> voiceGains {
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<float, inputRingSize> inputHistory {};
     std::array<float, inputRingSize> residualHistory {};
     std::array<std::array<float, inputRingSize>, lpcOrder> formantCoefficientHistory {};
