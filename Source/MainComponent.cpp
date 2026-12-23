@@ -479,13 +479,13 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     pitchRecoverySlider.setTooltip("How quickly the held pitch fades after the hold time expires.");
     for (int voice = 0; voice < 8; ++voice)
     {
-        auto& label = harmonizerVoiceGainLabels[static_cast<size_t>(voice)];
-        auto& slider = harmonizerVoiceGainSliders[static_cast<size_t>(voice)];
-        configureControl(slider, label, "Voice " + juce::String(voice + 1),
-                         0.0, 200.0, 1.0, 100.0, " %");
-        slider.setTooltip("Independent level for harmonizer voice slot " + juce::String(voice + 1)
-                          + ". Set to 0% to mute this voice.");
-        harmonizer.setVoiceGain(voice, 1.0f);
+        auto& label = harmonizerVoiceFormantLabels[static_cast<size_t>(voice)];
+        auto& slider = harmonizerVoiceFormantSliders[static_cast<size_t>(voice)];
+        configureControl(slider, label, "V" + juce::String(voice + 1) + " Formant",
+                         0.0, 150.0, 1.0, 100.0, " %");
+        slider.setTooltip("Per-voice formant-preservation blend for harmony voice " + juce::String(voice + 1)
+                          + ". 100% preserves the vocal-tract character; lower values allow more pitch-shift coloration.");
+        harmonizer.setVoiceFormantBlend(voice, 1.0f);
     }
     addAndMakeVisible(inputLevelMeter);
     addAndMakeVisible(outputLevelMeter);
@@ -2121,7 +2121,7 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
         for (int voice = 0; voice < 8; ++voice)
             if (slider == &harmonizerVoiceGainSliders[static_cast<size_t>(voice)])
             {
-                harmonizer.setVoiceGain(voice, static_cast<float>(slider->getValue() / 100.0));
+                harmonizer.setVoiceFormantBlend(voice, static_cast<float>(slider->getValue() / 100.0));
                 break;
             }
     }
