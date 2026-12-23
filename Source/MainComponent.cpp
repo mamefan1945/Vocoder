@@ -926,8 +926,8 @@ void MainComponent::updateModeControls()
     show(pitchRecoverySlider, harmonizerMode);
     for (int voice = 0; voice < 8; ++voice)
     {
-        show(harmonizerVoiceGainLabels[static_cast<size_t>(voice)], harmonizerMode);
-        show(harmonizerVoiceGainSliders[static_cast<size_t>(voice)], harmonizerMode);
+        show(harmonizerVoiceFormantLabels[static_cast<size_t>(voice)], harmonizerMode);
+        show(harmonizerVoiceFormantSliders[static_cast<size_t>(voice)], harmonizerMode);
     }
     show(harmonizerPitchLabel, vocoderMode || harmonizerMode);
     show(pitchFollowToggle, vocoderMode);
@@ -1789,8 +1789,8 @@ void MainComponent::resized()
         for (int voice = 0; voice < 8; ++voice)
         {
             auto cell = row.removeFromLeft(voiceCellWidth);
-            auto& label = harmonizerVoiceGainLabels[static_cast<size_t>(voice)];
-            auto& slider = harmonizerVoiceGainSliders[static_cast<size_t>(voice)];
+            auto& label = harmonizerVoiceFormantLabels[static_cast<size_t>(voice)];
+            auto& slider = harmonizerVoiceFormantSliders[static_cast<size_t>(voice)];
             label.setFont(juce::Font(juce::FontOptions(10.5f)));
             label.setBounds(cell.removeFromTop(v(17)));
             slider.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -2119,7 +2119,7 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
     else
     {
         for (int voice = 0; voice < 8; ++voice)
-            if (slider == &harmonizerVoiceGainSliders[static_cast<size_t>(voice)])
+            if (slider == &harmonizerVoiceFormantSliders[static_cast<size_t>(voice)])
             {
                 harmonizer.setVoiceFormantBlend(voice, static_cast<float>(slider->getValue() / 100.0));
                 break;
