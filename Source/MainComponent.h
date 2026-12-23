@@ -260,6 +260,8 @@ private:
     juce::Slider pitchSensitivitySlider;
     juce::Slider pitchHoldSlider;
     juce::Slider pitchRecoverySlider;
+    std::array<juce::Slider, 8> harmonizerVoiceGainSliders;
+    std::array<juce::Label, 8> harmonizerVoiceGainLabels;
     juce::Label formantShiftLabel;
     juce::Label gateThresholdLabel;
     juce::Label articulationLiftLabel;
