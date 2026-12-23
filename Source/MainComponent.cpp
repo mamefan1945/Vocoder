@@ -924,6 +924,11 @@ void MainComponent::updateModeControls()
     show(pitchHoldSlider, harmonizerMode);
     show(pitchRecoveryLabel, harmonizerMode);
     show(pitchRecoverySlider, harmonizerMode);
+    for (int voice = 0; voice < 8; ++voice)
+    {
+        show(harmonizerVoiceGainLabels[static_cast<size_t>(voice)], harmonizerMode);
+        show(harmonizerVoiceGainSliders[static_cast<size_t>(voice)], harmonizerMode);
+    }
     show(harmonizerPitchLabel, vocoderMode || harmonizerMode);
     show(pitchFollowToggle, vocoderMode);
     show(harmonizerConfidenceLed, harmonizerMode);
