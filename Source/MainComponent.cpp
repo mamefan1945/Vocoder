@@ -477,6 +477,16 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     pitchHoldSlider.setTooltip("How long the last reliable vocal pitch is retained through unvoiced gaps.");
     configureControl(pitchRecoverySlider, pitchRecoveryLabel, "Pitch recovery", 50.0, 1000.0, 10.0, 250.0, " ms");
     pitchRecoverySlider.setTooltip("How quickly the held pitch fades after the hold time expires.");
+    for (int voice = 0; voice < 8; ++voice)
+    {
+        auto& label = harmonizerVoiceGainLabels[static_cast<size_t>(voice)];
+        auto& slider = harmonizerVoiceGainSliders[static_cast<size_t>(voice)];
+        configureControl(slider, label, "Voice " + juce::String(voice + 1),
+                         0.0, 200.0, 1.0, 100.0, " %");
+        slider.setTooltip("Independent level for harmonizer voice slot " + juce::String(voice + 1)
+                          + ". Set to 0% to mute this voice.");
+        harmonizer.setVoiceGain(voice, 1.0f);
+    }
     addAndMakeVisible(inputLevelMeter);
     addAndMakeVisible(outputLevelMeter);
     pitchFollowToggle.setTooltip("Automatically hold the carrier note matching your detected vocal pitch. Manual MIDI keys continue to work.");
@@ -1725,7 +1735,7 @@ void MainComponent::resized()
     area.removeFromTop(v(8));
     const auto processingTop = area.getY();
     area.removeFromTop(v(24)); // keep the panel heading clear of the first control row
-    row = area.removeFromTop(v(vocoderMode ? 206 : (harmonizerMode ? 190 : 104)));
+    row = area.removeFromTop(v(vocoderMode ? 206 : (harmonizerMode ? 270 : 104)));
     const auto placeVerticalFader = [](juce::Rectangle<int> cell,
                                        juce::Label& label, juce::Slider& slider)
     {
@@ -1768,6 +1778,20 @@ void MainComponent::resized()
         placeVerticalFader(row.removeFromLeft(cellWidth), pitchSensitivityLabel, pitchSensitivitySlider);
         placeVerticalFader(row.removeFromLeft(cellWidth), pitchHoldLabel, pitchHoldSlider);
         placeVerticalFader(row, pitchRecoveryLabel, pitchRecoverySlider);
+        area.removeFromTop(v(5));
+        row = area.removeFromTop(v(68));
+        const auto voiceCellWidth = row.getWidth() / 8;
+        for (int voice = 0; voice < 8; ++voice)
+        {
+            auto cell = row.removeFromLeft(voiceCellWidth);
+            auto& label = harmonizerVoiceGainLabels[static_cast<size_t>(voice)];
+            auto& slider = harmonizerVoiceGainSliders[static_cast<size_t>(voice)];
+            label.setFont(juce::Font(juce::FontOptions(10.5f)));
+            label.setBounds(cell.removeFromTop(v(17)));
+            slider.setSliderStyle(juce::Slider::LinearHorizontal);
+            slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 42, 17);
+            slider.setBounds(cell.reduced(3, 0));
+        }
     }
 
     processingPanel.setBounds(panelLeft, processingTop - v(5), panelWidth,
@@ -2087,6 +2111,15 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
         harmonizer.setPitchHoldMs(static_cast<float>(pitchHoldSlider.getValue()));
     else if (slider == &pitchRecoverySlider)
         harmonizer.setPitchRecoveryMs(static_cast<float>(pitchRecoverySlider.getValue()));
+    else
+    {
+        for (int voice = 0; voice < 8; ++voice)
+            if (slider == &harmonizerVoiceGainSliders[static_cast<size_t>(voice)])
+            {
+                harmonizer.setVoiceGain(voice, static_cast<float>(slider->getValue() / 100.0));
+                break;
+            }
+    }
 }
 
 void MainComponent::timerCallback()
