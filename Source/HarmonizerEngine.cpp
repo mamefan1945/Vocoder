@@ -43,7 +43,10 @@ void HarmonizerEngine::prepare(double sampleRate, int blockSize) noexcept
 {
     currentSampleRate = juce::jmax(8000.0, sampleRate);
     maximumBlockSize = juce::jmax(64, blockSize);
-    latencySamples = static_cast<int>(std::ceil(currentSampleRate * 0.070));
+    // The 1024-sample decimated YIN window spans 42.7 ms at 48 kHz.
+    // 55 ms retains room for the pitch-mark search and grain scheduling while
+    // removing 15 ms from the former fixed 70 ms alignment delay.
+    latencySamples = static_cast<int>(std::ceil(currentSampleRate * 0.055));
     for (auto& voice : voices)
         voice.prepare();
     reset();
