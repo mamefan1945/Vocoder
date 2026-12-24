@@ -347,7 +347,7 @@ void HarmonizerEngine::estimateFormantEnvelope() noexcept
     targetFormantReflectionCoefficients = reflectionCoefficients;
 }
 
-void HarmonizerEngine::scheduleGrain(PitchVoice& voice, int64_t sourceCentre,
+void HarmonizerEngine::scheduleGrain(PitchVoice& voice, double sourceCentre,
                                      double sourcePeriod, double targetPeriod,
                                      int64_t synthesisCentre) noexcept
 {
@@ -380,13 +380,19 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, int64_t sourceCentre,
         for (int n = 0; n < fdFftSize; ++n)
         {
             const auto offset = n - fdFftSize / 2;
-            const auto absolute = sourceCentre + offset;
-            const auto index = static_cast<size_t>(juce::jmax<int64_t>(0, absolute))
-                             & inputRingMask;
+            const auto absolute = sourceCentre + static_cast<double>(offset);
+            const auto lowerAbsolute = static_cast<int64_t>(std::floor(absolute));
+            const auto fraction = static_cast<float>(absolute - lowerAbsolute);
+            const auto lowerIndex = static_cast<size_t>(juce::jmax<int64_t>(0, lowerAbsolute))
+                                  & inputRingMask;
+            const auto upperIndex = static_cast<size_t>(juce::jmax<int64_t>(0, lowerAbsolute + 1))
+                                  & inputRingMask;
+            const auto lowerSample = lowerAbsolute >= 0 ? residualHistory[lowerIndex] : 0.0f;
+            const auto upperSample = lowerAbsolute + 1 >= 0 ? residualHistory[upperIndex] : 0.0f;
             const auto window = 0.5f - 0.5f * std::cos(
                 2.0f * pi * static_cast<float>(n)
                 / static_cast<float>(fdFftSize - 1));
-            const auto sample = (absolute >= 0 ? residualHistory[index] : 0.0f)
+            const auto sample = (lowerSample + (upperSample - lowerSample) * fraction)
                               * window;
             fftInput[static_cast<size_t>(n)] = Complex(sample, 0.0f);
             analysisEnergy += static_cast<double>(sample) * sample;
@@ -455,34 +461,38 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, int64_t sourceCentre,
 
     for (int offset = -halfWindow; offset <= halfWindow; ++offset)
     {
-        const auto sourceAbsolute = sourceCentre + offset;
-        if (sourceAbsolute < 0)
+        const auto sourceAbsolute = sourceCentre + static_cast<double>(offset);
+        if (sourceAbsolute < 0.0)
             continue;
 
         const auto phase = static_cast<float>(offset) * inverseHalf;
         const auto window = 0.5f + 0.5f * std::cos(pi * phase);
-        const auto sourceIndex = static_cast<size_t>(sourceAbsolute) & inputRingMask;
+        const auto lowerAbsolute = static_cast<int64_t>(std::floor(sourceAbsolute));
+        const auto fraction = static_cast<float>(sourceAbsolute - lowerAbsolute);
+        const auto lowerIndex = static_cast<size_t>(lowerAbsolute) & inputRingMask;
+        const auto upperIndex = static_cast<size_t>(lowerAbsolute + 1) & inputRingMask;
         const auto outputAbsolute = synthesisCentre + offset;
         if (outputAbsolute < 0)
             continue;
         const auto outputIndex = static_cast<size_t>(outputAbsolute) & outputRingMask;
 
-        const auto grainSample = algorithm == Algorithm::timeDomain
-            ? inputHistory[sourceIndex] : residualHistory[sourceIndex];
+        const auto* source = algorithm == Algorithm::timeDomain
+            ? inputHistory.data() : residualHistory.data();
+        const auto grainSample = source[lowerIndex]
+            + (source[upperIndex] - source[lowerIndex]) * fraction;
         voice.overlap[outputIndex] += grainSample * window;
         voice.weights[outputIndex] += window;
     }
 }
 
-void HarmonizerEngine::processPitchMark(int64_t mark, double sourcePeriod,
-                                            int64_t nextMark) noexcept
+void HarmonizerEngine::processPitchMark(double mark, double sourcePeriod,
+                                            double nextMark) noexcept
 {
     // TD-PSOLA needs an output mark train independent of the input mark train.
     // For each output mark, use the nearest available analysis mark. This
     // naturally reuses source grains when shifting upward and skips source
     // grains when shifting downward, while preserving the input's duration.
-    const auto midpoint = 0.5 * (static_cast<double>(mark)
-                               + static_cast<double>(nextMark));
+    const auto midpoint = 0.5 * (mark + nextMark);
     for (auto& voice : voices)
     {
         if (voice.note < 0 || voice.releasing)
@@ -682,6 +692,19 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
         bestMark = previousPitchMark
                  + juce::jmax(1, static_cast<int>(std::llround(estimatedPeriod)));
 
+    // Refine the selected waveform peak to sub-sample precision. Integer
+    // pitch marks introduce sample-rate-dependent phase jitter; interpolating
+    // the source grain at this fractional location reduces that jitter and
+    // improves coherence between repeated/overlapped grains.
+    const auto peakLeft = readMarkSource(bestMark - 1) * pitchMarkPolarity;
+    const auto peakCentre = readMarkSource(bestMark) * pitchMarkPolarity;
+    const auto peakRight = readMarkSource(bestMark + 1) * pitchMarkPolarity;
+    const auto peakCurvature = peakLeft - 2.0f * peakCentre + peakRight;
+    const auto peakOffset = std::abs(peakCurvature) > 1.0e-9f
+        ? juce::jlimit(-0.5f, 0.5f,
+            0.5f * (peakLeft - peakRight) / peakCurvature) : 0.0f;
+    const auto refinedMark = static_cast<double>(bestMark) + peakOffset;
+
     // A PSOLA grain reads residual samples on both sides of its source centre.
     // The required half-window depends on each active target pitch: downward
     // shifts need a wider source segment than the source period alone. Wait
@@ -719,9 +742,9 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
     // source grain. That lets each synthesis mark select its nearest source
     // grain instead of forcing a one-to-one source/output cycle mapping.
     if (previousPitchMark >= 0 && bestMark > previousPitchMark)
-        processPitchMark(previousPitchMark,
+        processPitchMark(static_cast<double>(previousPitchMark) + peakOffset,
                          previousPitchPeriod > 0.0 ? previousPitchPeriod : sourcePeriod,
-                         bestMark);
+                         refinedMark);
     previousPitchMark = bestMark;
     previousPitchPeriod = sourcePeriod;
     nextExpectedPitchMark = static_cast<double>(bestMark) + sourcePeriod;
