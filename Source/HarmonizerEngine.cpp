@@ -165,7 +165,7 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     };
     for (int i = 0; i < pitchWindowSize; ++i)
     {
-        const auto absolute = newest - static_cast<int64_t>(pitchWindowSize - 1 - i) * 2 - 7;
+        const auto absolute = newest - static_cast<int64_t>(pitchWindowSize - 1 - i) * 2;
         double filtered = 0.0;
         for (int tap = 0; tap < static_cast<int>(decimationFilter.size()); ++tap)
         {
