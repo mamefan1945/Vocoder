@@ -455,7 +455,7 @@ bool testPitchTrackerRejectsHighHarmonicAliasing()
     if (estimates.size() < 20)
     {
         std::cout << "Harmonic-rich pitch tracking: insufficient estimates="
-                  << estimates.size() << '\\n';
+                  << estimates.size() << '\n';
         return false;
     }
 
@@ -1334,7 +1334,8 @@ int main()
     passed &= testSpeechFile("vocoder_test_nova.wav", HarmonizerEngine::Algorithm::frequencyDomain, "FD-PSOLA");
     passed &= testSignalsmithSpeechFile("vocoder_test_ash.wav");
     passed &= testSignalsmithSpeechFile("vocoder_test_nova.wav");
-    passed &= testPitchTrackerRejectsHighHarmonicAliasing();\n    passed &= testAlgorithmSwitching();
+    passed &= testPitchTrackerRejectsHighHarmonicAliasing();
+    passed &= testAlgorithmSwitching();
     passed &= testLpSustainedFullLevelStability();
     passed &= testFdPolyphonyPerformanceProfile();
     passed &= testSignalsmithStretchSingleVoice();
