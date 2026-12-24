@@ -8,6 +8,21 @@ constexpr std::array<int, 5> supportedBandCounts { 24, 32, 40, 48, 56 };
 constexpr int qSteps = 17;
 constexpr float minimumQ = 2.0f;
 constexpr float qStep = 0.5f;
+
+float erbRate(float frequency) noexcept
+{
+    return 21.4f * std::log10(1.0f + 0.00437f * frequency);
+}
+
+float inverseErbRate(float rate) noexcept
+{
+    return (std::pow(10.0f, rate / 21.4f) - 1.0f) / 0.00437f;
+}
+
+float erbBandwidth(float frequency) noexcept
+{
+    return 24.7f * (1.0f + 0.00437f * frequency);
+}
 }
 
 void VocoderEngine::prepare(double sampleRate)
@@ -22,15 +37,24 @@ void VocoderEngine::prepare(double sampleRate)
         {
             auto& config = configurations[countIndex * qSteps + static_cast<size_t>(qIndex)];
             config.bandCount = count;
-            const auto q = minimumQ + static_cast<float>(qIndex) * qStep;
+            // Space analysis/synthesis bands uniformly on the ERB-rate scale.
+            // This allocates more resolution to low-frequency vowel structure
+            // while retaining progressively wider bands for upper consonant detail.
+            // The Q control scales each band's ERB-derived nominal Q rather than
+            // forcing identical absolute bandwidth at every frequency.
+            const auto qScale = (minimumQ + static_cast<float>(qIndex) * qStep) / 5.0f;
+            const auto lowErb = erbRate(lowestBandHz);
+            const auto highErb = erbRate(highestBandHz);
             for (int band = 0; band < count; ++band)
             {
                 const auto proportion = static_cast<float>(band) / static_cast<float>(count - 1);
-                const auto centre = lowestBandHz * std::pow(highestBandHz / lowestBandHz, proportion);
+                const auto centre = inverseErbRate(lowErb + (highErb - lowErb) * proportion);
                 const auto safeCentre = juce::jmin(centre, static_cast<float>(currentSampleRate * 0.45));
+                const auto nominalQ = safeCentre / juce::jmax(1.0f, erbBandwidth(safeCentre));
+                const auto effectiveQ = juce::jlimit(1.5f, 16.0f, nominalQ * qScale);
                 config.centres[static_cast<size_t>(band)] = safeCentre;
                 config.coefficients[static_cast<size_t>(band)] =
-                    juce::dsp::IIR::Coefficients<float>::makeBandPass(currentSampleRate, safeCentre, q);
+                    juce::dsp::IIR::Coefficients<float>::makeBandPass(currentSampleRate, safeCentre, effectiveQ);
             }
         }
     }
@@ -90,8 +114,9 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
     const auto plosiveGain = plosiveBurstAmount.load(std::memory_order_relaxed);
     const auto preEmphasis = preEmphasisAmount.load(std::memory_order_relaxed);
     applyPendingConfiguration();
-    const auto bandsPerOctave = static_cast<float>(activeBandCount - 1) / std::log2(highestBandHz / lowestBandHz);
-    const auto bandOffset = shift * (bandsPerOctave / 12.0f);
+    const auto formantRatio = std::pow(2.0f, shift / 12.0f);
+    const auto lowErb = erbRate(lowestBandHz);
+    const auto erbSpan = erbRate(highestBandHz) - lowErb;
 
     // Zero-crossing rate remains one cue, but is no longer used alone:
     // the final decision also considers energy in the upper analysis bands.
@@ -249,8 +274,14 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         if (centre < low || centre > high)
             continue;
 
+        // Formant shift is a frequency remap, not a fixed number of band
+        // indices: ERB-spaced bands are non-uniform in Hz, so a semitone shift
+        // must be converted back through the ERB scale for accurate interpolation.
+        const auto sourceFrequency = juce::jlimit(lowestBandHz, highestBandHz,
+                                                   centre / formantRatio);
         const auto sourcePosition = juce::jlimit(0.0f, static_cast<float>(activeBandCount - 1),
-                                                 static_cast<float>(band) - bandOffset);
+            ((erbRate(sourceFrequency) - lowErb) / erbSpan)
+                * static_cast<float>(activeBandCount - 1));
         const auto lower = static_cast<int>(sourcePosition);
         const auto upper = juce::jmin(lower + 1, activeBandCount - 1);
         const auto fraction = sourcePosition - static_cast<float>(lower);
