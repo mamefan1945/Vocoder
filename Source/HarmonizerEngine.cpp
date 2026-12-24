@@ -155,11 +155,29 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     std::array<float, pitchWindowSize> samples {};
     const auto newest = static_cast<int64_t>(totalSamples) - 1;
     double mean = 0.0;
+    // The YIN window is evaluated at half the audio sample rate. Apply a
+    // causal 15-tap half-band low-pass before decimation; taking every second
+    // raw sample aliases upper vocal harmonics into the F0 analysis band and
+    // can cause octave errors on bright, breathy, or strongly articulated notes.
+    constexpr std::array<float, 15> decimationFilter {
+        -0.0017f, 0.0f, 0.0120f, 0.0f, -0.0540f, 0.0f, 0.2940f,
+         0.5000f, 0.2940f, 0.0f, -0.0540f, 0.0f, 0.0120f, 0.0f, -0.0017f
+    };
     for (int i = 0; i < pitchWindowSize; ++i)
     {
-        const auto absolute = newest - static_cast<int64_t>(pitchWindowSize - 1 - i) * 2;
-        samples[static_cast<size_t>(i)] =
-            inputHistory[static_cast<size_t>(absolute) & inputRingMask];
+        const auto absolute = newest - static_cast<int64_t>(pitchWindowSize - 1 - i) * 2 - 7;
+        double filtered = 0.0;
+        for (int tap = 0; tap < static_cast<int>(decimationFilter.size()); ++tap)
+        {
+            const auto sourceAbsolute = absolute - tap;
+            if (sourceAbsolute < 0)
+                continue;
+            const auto source = inputHistory[
+                static_cast<size_t>(sourceAbsolute) & inputRingMask];
+            filtered += static_cast<double>(decimationFilter[static_cast<size_t>(tap)])
+                      * source;
+        }
+        samples[static_cast<size_t>(i)] = static_cast<float>(filtered);
         mean += samples[static_cast<size_t>(i)];
     }
     mean /= static_cast<double>(pitchWindowSize);
