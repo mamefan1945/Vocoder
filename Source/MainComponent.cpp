@@ -402,6 +402,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
         const auto description = selected == 1 ? "TD-PSOLA waveform mode"
             : (selected == 3 ? "FD-PSOLA FFT mode" : "LP-PSOLA formant mode");
         statusLabel.setText(juce::String("Harmonizer: ") + juce::String(description), juce::dontSendNotification);
+        updateModeControls();
     };
     addAndMakeVisible(harmonizerAlgorithm);
 
@@ -916,6 +917,16 @@ void MainComponent::updateModeControls()
     show(filterQSlider, vocoderMode);
     show(formantPreservationLabel, harmonizerMode);
     show(formantPreservationSlider, harmonizerMode);
+    const auto supportsFormantReconstruction = harmonizerAlgorithm.getSelectedId() != 1;
+    for (int voice = 0; voice < 8; ++voice)
+    {
+        harmonizerVoiceFormantLabels[static_cast<size_t>(voice)].setEnabled(supportsFormantReconstruction);
+        harmonizerVoiceFormantSliders[static_cast<size_t>(voice)].setEnabled(supportsFormantReconstruction);
+        harmonizerVoiceFormantSliders[static_cast<size_t>(voice)].setTooltip(
+            supportsFormantReconstruction
+                ? "Per-voice formant-preservation blend. 100% uses the full LPC reconstruction."
+                : "Per-voice formant control is available in LP-PSOLA and FD-PSOLA, not raw-waveform TD-PSOLA.");
+    }
     show(transientProtectionLabel, harmonizerMode);
     show(transientProtectionSlider, harmonizerMode);
     show(pitchSensitivityLabel, harmonizerMode);
@@ -1947,6 +1958,10 @@ void MainComponent::savePreset()
             data->setProperty("pitchSensitivity", pitchSensitivitySlider.getValue());
             data->setProperty("pitchHold", pitchHoldSlider.getValue());
             data->setProperty("pitchRecovery", pitchRecoverySlider.getValue());
+            data->setProperty("harmonizerAlgorithm", harmonizerAlgorithm.getSelectedId());
+            for (int voice = 0; voice < 8; ++voice)
+                data->setProperty("voiceFormant" + juce::String(voice + 1),
+                    harmonizerVoiceFormantSliders[static_cast<size_t>(voice)].getValue());
             data->setProperty("microphoneMonitor", microphoneMonitor.getToggleState());
             data->setProperty("carrierPreview", carrierPreview.getToggleState());
 
@@ -2038,6 +2053,14 @@ void MainComponent::applyPreset(const juce::var& preset)
     setSlider(pitchSensitivitySlider, "pitchSensitivity");
     setSlider(pitchHoldSlider, "pitchHold");
     setSlider(pitchRecoverySlider, "pitchRecovery");
+    harmonizerAlgorithm.setSelectedId(juce::jlimit(1, 3,
+        static_cast<int>(preset.getProperty("harmonizerAlgorithm", harmonizerAlgorithm.getSelectedId()))),
+        juce::sendNotificationSync);
+    for (int voice = 0; voice < 8; ++voice)
+    {
+        const auto key = "voiceFormant" + juce::String(voice + 1);
+        setSlider(harmonizerVoiceFormantSliders[static_cast<size_t>(voice)], key);
+    }
     carrierPreset.setSelectedId(juce::jlimit(1, 11,
         static_cast<int>(preset.getProperty("carrierPreset", 11))), juce::dontSendNotification);
 
