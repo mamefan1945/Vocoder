@@ -128,8 +128,8 @@ private:
     float estimatePitch(float sensitivity, float& confidence) const noexcept;
     void estimateFormantEnvelope() noexcept;
     void detectAndProcessPitchMark() noexcept;
-    void processPitchMark(int64_t mark, double sourcePeriod, int64_t nextMark) noexcept;
-    void scheduleGrain(PitchVoice& voice, int64_t sourceCentre,
+    void processPitchMark(double mark, double sourcePeriod, double nextMark) noexcept;
+    void scheduleGrain(PitchVoice& voice, double sourceCentre,
                        double sourcePeriod, double targetPeriod,
                        int64_t synthesisCentre) noexcept;
     void handleMidiMessage(const juce::MidiMessage& message, int octaveShift) noexcept;
