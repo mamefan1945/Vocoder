@@ -742,9 +742,18 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
     // source grain. That lets each synthesis mark select its nearest source
     // grain instead of forcing a one-to-one source/output cycle mapping.
     if (previousPitchMark >= 0 && bestMark > previousPitchMark)
-        processPitchMark(static_cast<double>(previousPitchMark) + peakOffset,
+    {
+        const auto previousLeft = readMarkSource(previousPitchMark - 1) * pitchMarkPolarity;
+        const auto previousCentre = readMarkSource(previousPitchMark) * pitchMarkPolarity;
+        const auto previousRight = readMarkSource(previousPitchMark + 1) * pitchMarkPolarity;
+        const auto previousCurvature = previousLeft - 2.0f * previousCentre + previousRight;
+        const auto previousOffset = std::abs(previousCurvature) > 1.0e-9f
+            ? juce::jlimit(-0.5f, 0.5f,
+                0.5f * (previousLeft - previousRight) / previousCurvature) : 0.0f;
+        processPitchMark(static_cast<double>(previousPitchMark) + previousOffset,
                          previousPitchPeriod > 0.0 ? previousPitchPeriod : sourcePeriod,
                          refinedMark);
+    }
     previousPitchMark = bestMark;
     previousPitchPeriod = sourcePeriod;
     nextExpectedPitchMark = static_cast<double>(bestMark) + sourcePeriod;
