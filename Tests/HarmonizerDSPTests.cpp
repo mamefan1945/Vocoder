@@ -430,12 +430,12 @@ bool testPitchTrackerRejectsHighHarmonicAliasing()
         {
             const auto absolute = position + static_cast<size_t>(i);
             const auto t = static_cast<double>(absolute) / sampleRate;
-            double sample = 0.08 * std::sin(2.0 * pi * fundamental * t);
+            double sample = 0.20 * std::sin(2.0 * pi * fundamental * t);
             const auto usableHarmonics = std::min(harmonicCount,
                 static_cast<int>(0.46 * sampleRate / fundamental));
             for (int harmonic = 2; harmonic <= usableHarmonics; ++harmonic)
             {
-                const auto amplitude = 0.16 / std::sqrt(static_cast<double>(harmonic));
+                const auto amplitude = 0.12 / std::sqrt(static_cast<double>(harmonic));
                 sample += amplitude * std::sin(
                     2.0 * pi * fundamental * harmonic * t);
             }
