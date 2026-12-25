@@ -899,7 +899,10 @@ void HarmonizerEngine::analyzePitchBlock(const float* input, int numSamples) noe
         {
             pitchMissCount = 0;
             if (detectedPitchHz > 0.0f)
-                detectedPitchHz += (0.12f + 0.35f * frameConfidence) * (estimate - detectedPitchHz);
+                // Follow confident periodic motion more closely to preserve natural vibrato and
+                // reduce pitch-envelope lag. Weak frames remain deliberately smoothed.
+                detectedPitchHz += (0.20f + 0.55f * frameConfidence)
+                                 * (estimate - detectedPitchHz);
             else
                 detectedPitchHz = estimate;
         }
