@@ -239,10 +239,17 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
         const auto continuity = expectedLag > 0.0f
             ? std::abs(std::log2(static_cast<float>(lag) / expectedLag)) : 0.0f;
         const auto score = value + continuityWeight * continuity;
-        if (value <= yinThreshold && score < bestScore)
+        if (value <= yinThreshold)
         {
+            // The first credible trough is the shortest period supported by
+            // the waveform. Later troughs are often integer subharmonics
+            // (2x, 3x the period) and can have a lower difference score on
+            // spectra dominated by upper harmonics. Continuity is applied
+            // only when the first trough is ambiguous, not to prefer a
+            // longer subharmonic period.
             bestScore = score;
             bestLag = lag;
+            break;
         }
     }
 
