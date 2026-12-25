@@ -480,6 +480,80 @@ bool testPitchTrackerRejectsHighHarmonicAliasing()
     return allPassed;
 }
 
+
+bool testPitchTrackerVibratoAndGlissando()
+{
+    constexpr size_t total = static_cast<size_t>(sampleRate * 2.0);
+    auto engine = std::make_unique<HarmonizerEngine>();
+    engine->prepare(sampleRate, blockSize);
+    std::array<float, blockSize> input {};
+    std::array<float, blockSize> output {};
+    juce::MidiBuffer midi;
+    std::vector<double> vibratoErrorsCents;
+    std::vector<double> vibratoTargets;
+    std::vector<double> vibratoEstimates;
+    std::vector<double> glideErrorsCents;
+    size_t position = 0;
+
+    while (position < total)
+    {
+        const auto count = static_cast<int>(std::min(
+            static_cast<size_t>(blockSize), total - position));
+        for (int i = 0; i < count; ++i)
+        {
+            const auto absolute = position + static_cast<size_t>(i);
+            const auto t = static_cast<double>(absolute) / sampleRate;
+            double frequency = 220.0;
+            if (t < 1.0)
+                frequency *= std::pow(2.0, (1.5 * std::sin(2.0 * pi * 5.0 * t)) / 12.0);
+            else
+                frequency = 180.0 + 80.0 * (t - 1.0);
+            const auto phase = 2.0 * pi * frequency * t;
+            input[static_cast<size_t>(i)] =
+                static_cast<float>(0.55 * std::sin(phase)
+                    + 0.18 * std::sin(2.0 * phase)
+                    + 0.08 * std::sin(3.0 * phase));
+        }
+
+        engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
+        const auto t = static_cast<double>(position + static_cast<size_t>(count / 2))
+                     / sampleRate;
+        const auto estimate = static_cast<double>(engine->getDetectedPitchHz());
+        if (estimate > 0.0 && std::isfinite(estimate))
+        {
+            const auto target = t < 1.0
+                ? 220.0 * std::pow(2.0, (1.5 * std::sin(2.0 * pi * 5.0 * t)) / 12.0)
+                : 180.0 + 80.0 * (t - 1.0);
+            const auto error = 1200.0 * std::log2(estimate / target);
+            if (t > 0.25 && t < 0.95)
+            {
+                vibratoErrorsCents.push_back(std::abs(error));
+                vibratoTargets.push_back(target);
+                vibratoEstimates.push_back(estimate);
+            }
+            else if (t > 1.15 && t < 1.90)
+                glideErrorsCents.push_back(std::abs(error));
+        }
+        position += static_cast<size_t>(count);
+    }
+
+    const auto median = [](std::vector<double> values)
+    {
+        if (values.empty())
+            return std::numeric_limits<double>::infinity();
+        std::sort(values.begin(), values.end());
+        return values[values.size() / 2];
+    };
+    const auto vibratoMedian = median(vibratoErrorsCents);
+    const auto glideMedian = median(glideErrorsCents);
+    std::cout << "Pitch tracking vibrato/glissando: vibrato median error="
+              << vibratoMedian << " cents (" << vibratoErrorsCents.size()
+              << " frames); glide median error=" << glideMedian
+              << " cents (" << glideErrorsCents.size() << " frames)\\n";
+    return vibratoErrorsCents.size() >= 20 && glideErrorsCents.size() >= 20
+        && vibratoMedian < 45.0 && glideMedian < 65.0;
+}
+
 bool testAlgorithmSwitching()
 {
     auto engine = std::make_unique<HarmonizerEngine>();
@@ -1341,6 +1415,7 @@ int main()
     passed &= testSignalsmithSpeechFile("vocoder_test_ash.wav");
     passed &= testSignalsmithSpeechFile("vocoder_test_nova.wav");
     passed &= testPitchTrackerRejectsHighHarmonicAliasing();
+    passed &= testPitchTrackerVibratoAndGlissando();
     passed &= testAlgorithmSwitching();
     passed &= testLpSustainedFullLevelStability();
     passed &= testFdPolyphonyPerformanceProfile();
