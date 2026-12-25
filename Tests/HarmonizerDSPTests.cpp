@@ -494,6 +494,7 @@ bool testPitchTrackerVibratoAndGlissando()
     std::vector<double> vibratoEstimates;
     std::vector<double> glideErrorsCents;
     size_t position = 0;
+    double phase = 0.0;
 
     while (position < total)
     {
@@ -503,16 +504,16 @@ bool testPitchTrackerVibratoAndGlissando()
         {
             const auto absolute = position + static_cast<size_t>(i);
             const auto t = static_cast<double>(absolute) / sampleRate;
-            double frequency = 220.0;
+            auto frequency = 220.0;
             if (t < 1.0)
                 frequency *= std::pow(2.0, (1.5 * std::sin(2.0 * pi * 5.0 * t)) / 12.0);
             else
                 frequency = 180.0 + 80.0 * (t - 1.0);
-            const auto phase = 2.0 * pi * frequency * t;
             input[static_cast<size_t>(i)] =
                 static_cast<float>(0.55 * std::sin(phase)
                     + 0.18 * std::sin(2.0 * phase)
                     + 0.08 * std::sin(3.0 * phase));
+            phase += 2.0 * pi * frequency / sampleRate;
         }
 
         engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
