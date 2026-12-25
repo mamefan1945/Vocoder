@@ -287,6 +287,35 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         const auto fraction = sourcePosition - static_cast<float>(lower);
         auto shiftedLevel = envelopes[static_cast<size_t>(lower)] * (1.0f - fraction)
                           + envelopes[static_cast<size_t>(upper)] * fraction;
+
+        // Preserve and gently enhance vowel identity by emphasizing local
+        // spectral-envelope peaks (the F1/F2/F3 resonances). The five-band
+        // neighborhood estimates the nearby formant floor; only positive
+        // prominence is lifted, so broad vowel resonances remain broad and
+        // spectral valleys are not artificially filled. Fade this out for
+        // unvoiced sounds so fricative handling remains independent.
+        const auto peakCentre = 0.5f * static_cast<float>(lower + upper);
+        const auto peakIndex = juce::roundToInt(peakCentre);
+        float localFormantFloor = 0.0f;
+        float localFormantWeight = 0.0f;
+        for (int offset = -2; offset <= 2; ++offset)
+        {
+            const auto neighbor = juce::jlimit(0, activeBandCount - 1, peakIndex + offset);
+            const auto weight = offset == 0 ? 0.0f : (std::abs(offset) == 1 ? 1.0f : 0.5f);
+            localFormantFloor += envelopes[static_cast<size_t>(neighbor)] * weight;
+            localFormantWeight += weight;
+        }
+        localFormantFloor /= juce::jmax(localFormantWeight, 1.0f);
+        const auto formantProminence = juce::jlimit(0.0f, 1.0f,
+            (shiftedLevel - localFormantFloor)
+                / juce::jmax(localFormantFloor, 0.0005f));
+        const auto vowelRegion = juce::jlimit(0.0f, 1.0f,
+            (centre - 180.0f) / 250.0f)
+            * juce::jlimit(0.0f, 1.0f, (4800.0f - centre) / 900.0f);
+        const auto vowelFormantGain = 1.0f
+            + 0.28f * formantProminence * vowelRegion * (1.0f - unvoicedAmount);
+        shiftedLevel *= vowelFormantGain;
+
         // A separate fast envelope restores the leading edge of short consonants
         // without changing the user's vowel-envelope attack setting. Fade it in
         // across the upper-mid bands rather than switching abruptly at 1.5 kHz:
