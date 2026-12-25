@@ -384,6 +384,31 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, double sourceCentre,
         static_cast<int>(std::ceil(requiredHalfWindow)));
     const auto inverseHalf = 1.0f / static_cast<float>(halfWindow);
     const auto algorithm = getAlgorithm();
+    const auto* source = algorithm == Algorithm::timeDomain
+        ? inputHistory.data() : residualHistory.data();
+    const auto readSource = [source](int64_t absolute) noexcept
+    {
+        if (absolute < 0)
+            return 0.0f;
+        return source[static_cast<size_t>(absolute) & inputRingMask];
+    };
+    // Four-point Lagrange interpolation preserves substantially more upper
+    // harmonic energy than linear interpolation when pitch marks fall between
+    // samples. The same reconstruction is used by TD-, LP- and FD-PSOLA.
+    const auto interpolateSource = [readSource](double absolute) noexcept
+    {
+        const auto base = static_cast<int64_t>(std::floor(absolute));
+        const auto t = static_cast<float>(absolute - static_cast<double>(base));
+        const auto xm1 = readSource(base - 1);
+        const auto x0 = readSource(base);
+        const auto x1 = readSource(base + 1);
+        const auto x2 = readSource(base + 2);
+        const auto c0 = -t * (t - 1.0f) * (t - 2.0f) / 6.0f;
+        const auto c1 = (t + 1.0f) * (t - 1.0f) * (t - 2.0f) / 2.0f;
+        const auto c2 = -(t + 1.0f) * t * (t - 2.0f) / 2.0f;
+        const auto c3 = (t + 1.0f) * t * (t - 1.0f) / 6.0f;
+        return xm1 * c0 + x0 * c1 + x1 * c2 + x2 * c3;
+    };
 
     if (algorithm == Algorithm::frequencyDomain)
     {
@@ -406,19 +431,10 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, double sourceCentre,
         {
             const auto offset = n - fdFftSize / 2;
             const auto absolute = sourceCentre + static_cast<double>(offset);
-            const auto lowerAbsolute = static_cast<int64_t>(std::floor(absolute));
-            const auto fraction = static_cast<float>(absolute - lowerAbsolute);
-            const auto lowerIndex = static_cast<size_t>(juce::jmax<int64_t>(0, lowerAbsolute))
-                                  & inputRingMask;
-            const auto upperIndex = static_cast<size_t>(juce::jmax<int64_t>(0, lowerAbsolute + 1))
-                                  & inputRingMask;
-            const auto lowerSample = lowerAbsolute >= 0 ? residualHistory[lowerIndex] : 0.0f;
-            const auto upperSample = lowerAbsolute + 1 >= 0 ? residualHistory[upperIndex] : 0.0f;
             const auto window = 0.5f - 0.5f * std::cos(
                 2.0f * pi * static_cast<float>(n)
                 / static_cast<float>(fdFftSize - 1));
-            const auto sample = (lowerSample + (upperSample - lowerSample) * fraction)
-                              * window;
+            const auto sample = interpolateSource(absolute) * window;
             fftInput[static_cast<size_t>(n)] = Complex(sample, 0.0f);
             analysisEnergy += static_cast<double>(sample) * sample;
         }
@@ -492,19 +508,11 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, double sourceCentre,
 
         const auto phase = static_cast<float>(offset) * inverseHalf;
         const auto window = 0.5f + 0.5f * std::cos(pi * phase);
-        const auto lowerAbsolute = static_cast<int64_t>(std::floor(sourceAbsolute));
-        const auto fraction = static_cast<float>(sourceAbsolute - lowerAbsolute);
-        const auto lowerIndex = static_cast<size_t>(lowerAbsolute) & inputRingMask;
-        const auto upperIndex = static_cast<size_t>(lowerAbsolute + 1) & inputRingMask;
         const auto outputAbsolute = synthesisCentre + offset;
         if (outputAbsolute < 0)
             continue;
         const auto outputIndex = static_cast<size_t>(outputAbsolute) & outputRingMask;
-
-        const auto* source = algorithm == Algorithm::timeDomain
-            ? inputHistory.data() : residualHistory.data();
-        const auto grainSample = source[lowerIndex]
-            + (source[upperIndex] - source[lowerIndex]) * fraction;
+        const auto grainSample = interpolateSource(sourceAbsolute);
         voice.overlap[outputIndex] += grainSample * window;
         voice.weights[outputIndex] += window;
     }
