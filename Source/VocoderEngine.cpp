@@ -301,7 +301,7 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
             const auto transientLevel = transientEnvelopes[static_cast<size_t>(lower)] * (1.0f - fraction)
                                       + transientEnvelopes[static_cast<size_t>(upper)] * fraction;
             shiftedLevel = juce::jmax(shiftedLevel,
-                transientLevel * (1.0f + 0.11f * transientWeight));
+                transientLevel * (1.0f + 0.35f * transientWeight));
         }
         // Use a soft-knee expander rather than subtracting a hard threshold.
         // Quiet consonants often sit well below vowel energy; a hard per-band
