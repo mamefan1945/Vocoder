@@ -409,69 +409,75 @@ bool testStaggeredChordTransitions(HarmonizerEngine::Algorithm algorithm, const 
 }
 bool testPitchTrackerRejectsHighHarmonicAliasing()
 {
-    auto engine = std::make_unique<HarmonizerEngine>();
-    engine->prepare(sampleRate, blockSize);
-
-    constexpr double fundamental = 196.0;
+    constexpr std::array<double, 5> fundamentals { 110.0, 146.832, 196.0, 329.628, 440.0 };
     constexpr size_t total = static_cast<size_t>(sampleRate * 1.5);
     constexpr int harmonicCount = 90;
-    std::array<float, blockSize> input {};
-    std::array<float, blockSize> output {};
-    juce::MidiBuffer midi;
-    std::vector<float> estimates;
-    estimates.reserve(100);
+    bool allPassed = true;
 
-    size_t position = 0;
-    while (position < total)
+    for (const auto fundamental : fundamentals)
     {
-        const auto count = static_cast<int>(std::min(
-            static_cast<size_t>(blockSize), total - position));
-        for (int i = 0; i < count; ++i)
+        auto engine = std::make_unique<HarmonizerEngine>();
+        engine->prepare(sampleRate, blockSize);
+        std::array<float, blockSize> input {};
+        std::array<float, blockSize> output {};
+        juce::MidiBuffer midi;
+        std::vector<float> estimates;
+        estimates.reserve(100);
+
+        size_t position = 0;
+        while (position < total)
         {
-            const auto absolute = position + static_cast<size_t>(i);
-            const auto t = static_cast<double>(absolute) / sampleRate;
-            double sample = 0.20 * std::sin(2.0 * pi * fundamental * t);
-            const auto usableHarmonics = std::min(harmonicCount,
-                static_cast<int>(0.46 * sampleRate / fundamental));
-            for (int harmonic = 2; harmonic <= usableHarmonics; ++harmonic)
+            const auto count = static_cast<int>(std::min(
+                static_cast<size_t>(blockSize), total - position));
+            for (int i = 0; i < count; ++i)
             {
-                const auto amplitude = 0.12 / std::sqrt(static_cast<double>(harmonic));
-                sample += amplitude * std::sin(
-                    2.0 * pi * fundamental * harmonic * t);
+                const auto absolute = position + static_cast<size_t>(i);
+                const auto t = static_cast<double>(absolute) / sampleRate;
+                double sample = 0.20 * std::sin(2.0 * pi * fundamental * t);
+                const auto usableHarmonics = std::min(harmonicCount,
+                    static_cast<int>(0.46 * sampleRate / fundamental));
+                for (int harmonic = 2; harmonic <= usableHarmonics; ++harmonic)
+                {
+                    const auto amplitude = 0.12 / std::sqrt(static_cast<double>(harmonic));
+                    sample += amplitude * std::sin(
+                        2.0 * pi * fundamental * harmonic * t);
+                }
+                input[static_cast<size_t>(i)] = static_cast<float>(sample);
             }
-            input[static_cast<size_t>(i)] = static_cast<float>(sample);
+
+            engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
+            if (position >= static_cast<size_t>(sampleRate * 0.30))
+            {
+                const auto estimate = engine->getDetectedPitchHz();
+                if (estimate > 0.0f && std::isfinite(estimate))
+                    estimates.push_back(estimate);
+            }
+            position += static_cast<size_t>(count);
         }
 
-        engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
-        if (position >= static_cast<size_t>(sampleRate * 0.30))
+        if (estimates.size() < 20)
         {
-            const auto estimate = engine->getDetectedPitchHz();
-            if (estimate > 0.0f && std::isfinite(estimate))
-                estimates.push_back(estimate);
+            std::cout << "Harmonic-rich pitch tracking: " << fundamental
+                      << " Hz; insufficient estimates=" << estimates.size() << '\\n';
+            allPassed = false;
+            continue;
         }
-        position += static_cast<size_t>(count);
+
+        std::sort(estimates.begin(), estimates.end());
+        const auto median = estimates[estimates.size() / 2];
+        size_t octaveErrors = 0;
+        for (const auto estimate : estimates)
+            if (estimate > fundamental * 1.4 && estimate < fundamental * 1.6)
+                ++octaveErrors;
+        const auto octaveErrorRate = static_cast<double>(octaveErrors) / estimates.size();
+        std::cout << "Harmonic-rich pitch tracking: target=" << fundamental
+                  << " Hz; median=" << median << " Hz; octave-error rate="
+                  << octaveErrorRate << "; samples=" << estimates.size() << '\\n';
+        allPassed = allPassed
+            && median >= fundamental * 0.97 && median <= fundamental * 1.03
+            && octaveErrorRate < 0.05;
     }
-
-    if (estimates.size() < 20)
-    {
-        std::cout << "Harmonic-rich pitch tracking: insufficient estimates="
-                  << estimates.size() << '\n';
-        return false;
-    }
-
-    std::sort(estimates.begin(), estimates.end());
-    const auto median = estimates[estimates.size() / 2];
-    size_t octaveErrors = 0;
-    for (const auto estimate : estimates)
-        if (estimate > fundamental * 1.4 && estimate < fundamental * 1.6)
-            ++octaveErrors;
-
-    const auto octaveErrorRate = static_cast<double>(octaveErrors) / estimates.size();
-    std::cout << "Harmonic-rich pitch tracking: median=" << median
-              << " Hz; octave-error rate=" << octaveErrorRate
-              << "; samples=" << estimates.size() << '\\n';
-    return median >= fundamental * 0.97 && median <= fundamental * 1.03
-        && octaveErrorRate < 0.05;
+    return allPassed;
 }
 
 bool testAlgorithmSwitching()
