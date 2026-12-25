@@ -522,9 +522,14 @@ bool testPitchTrackerVibratoAndGlissando()
         const auto estimate = static_cast<double>(engine->getDetectedPitchHz());
         if (estimate > 0.0 && std::isfinite(estimate))
         {
-            const auto target = t < 1.0
-                ? 220.0 * std::pow(2.0, (1.5 * std::sin(2.0 * pi * 5.0 * t)) / 12.0)
-                : 180.0 + 80.0 * (t - 1.0);
+            // Pitch estimates describe the center of the analysis window, not
+            // the current input block. Compare against the corresponding delayed
+            // source frequency (the tracker reports approximately 55 ms latency).
+            constexpr double trackerLatencySeconds = 0.055;
+            const auto targetTime = std::max(0.0, t - trackerLatencySeconds);
+            const auto target = targetTime < 1.0
+                ? 220.0 * std::pow(2.0, (1.5 * std::sin(2.0 * pi * 5.0 * targetTime)) / 12.0)
+                : 180.0 + 80.0 * (targetTime - 1.0);
             const auto error = 1200.0 * std::log2(estimate / target);
             if (t > 0.25 && t < 0.95)
             {
