@@ -103,6 +103,58 @@ bool testDryWetEndpoints()
         && wet.peak < 1.5f;
 }
 
+bool testClassicDryRespectsOutputGain()
+{
+    VocoderEngine engine;
+    engine.prepare(48000.0);
+    engine.setDryWet(0.0f);
+    engine.setOutputGain(0.0f);
+    float peak = 0.0f;
+    for (int i = 0; i < 4096; ++i)
+    {
+        const auto input = 0.37f * std::sin(static_cast<float>(i) * 0.071f);
+        peak = std::max(peak,
+            std::abs(engine.processSample(input, 0.4f, true, 0.4f)));
+    }
+    std::cout << "Classic dry at Output=0 peak=" << peak << '\n';
+    return peak < 1.0e-6f;
+}
+
+bool testLpcSilentVoiceDoesNotDrone()
+{
+    LpcVocoderEngine engine;
+    engine.prepare(48000.0);
+    engine.setDryWet(1.0f);
+    // Excite the model with real voice + carrier first.
+    for (int i = 0; i < 48000; ++i)
+    {
+        const auto t = static_cast<float>(i) / 48000.0f;
+        const auto voice = 0.20f * std::sin(
+            2.0f * juce::MathConstants<float>::pi * 180.0f * t);
+        const auto carrier = 0.20f * (
+            std::sin(2.0f * juce::MathConstants<float>::pi * 110.0f * t)
+            + 0.5f * std::sin(2.0f * juce::MathConstants<float>::pi * 220.0f * t));
+        engine.processSample(voice, carrier);
+    }
+    // Voice stops, carrier chord still held: wet output must decay to
+    // silence instead of droning at the last vowel's level.
+    float settledPeak = 0.0f;
+    bool finite = true;
+    for (int i = 0; i < 48000; ++i)
+    {
+        const auto t = static_cast<float>(i) / 48000.0f;
+        const auto carrier = 0.20f * (
+            std::sin(2.0f * juce::MathConstants<float>::pi * 110.0f * t)
+            + 0.5f * std::sin(2.0f * juce::MathConstants<float>::pi * 220.0f * t));
+        const auto output = engine.processSample(0.0f, carrier);
+        finite = finite && std::isfinite(output);
+        if (i >= 24000)
+            settledPeak = std::max(settledPeak, std::abs(output));
+    }
+    std::cout << "LPC silent-voice settled peak=" << settledPeak << '\n';
+    return finite && settledPeak < 1.0e-4f;
+}
+
 bool testDeterministicReset()
 {
     VocoderEngine engine;
@@ -886,6 +938,8 @@ int main()
     bool passed = true;
     passed = testSilenceAndMissingCarrier() && passed;
     passed = testDryWetEndpoints() && passed;
+    passed = testClassicDryRespectsOutputGain() && passed;
+    passed = testLpcSilentVoiceDoesNotDrone() && passed;
     passed = testDeterministicReset() && passed;
     passed = testSampleRatesAndBlockSizes() && passed;
     passed = testConfigurationChangesRemainFinite() && passed;

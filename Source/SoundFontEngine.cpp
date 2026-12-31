@@ -100,6 +100,8 @@ bool SoundFontEngine::load(const juce::File& file, juce::String& error, double s
     fluid_synth_t* oldSynth = nullptr;
     {
         const juce::ScopedLock guard(lock);
+        for (auto& channelMap : activeNoteMap)
+            channelMap.fill(-1);
         oldSynth = synth;
         synth = newSynth;
         soundFontId = newSoundFontId;
@@ -181,9 +183,21 @@ void SoundFontEngine::prepare(double sampleRate, int maximumBlockSize)
     {
         currentSampleRate = requestedRate;
     }
+    const auto needsReload = synth == nullptr && loadedFile.existsAsFile();
+    const auto reloadFile = loadedFile;
+    const auto reloadPreset = selectedPreset;
     writeSoundFontTrace("Resizing stereo render buffer");
     stereoBuffer.setSize(2, juce::jmax(1, maximumBlockSize), false, false, true);
     writeSoundFontTrace("prepare completed");
+    if (needsReload)
+    {
+        // A failed sample-rate reload used to leave the engine permanently
+        // silent (presets listed, no synth, never retried). Retry here;
+        // load() builds the replacement before swapping it in.
+        juce::String reloadError;
+        if (load(reloadFile, reloadError, requestedRate))
+            selectPreset(reloadPreset);
+    }
 }
 
 void SoundFontEngine::selectPreset(int presetIndex)
@@ -213,10 +227,26 @@ void SoundFontEngine::handleMidiMessage(const juce::MidiMessage& message)
 
     const auto channel = juce::jlimit(0, 15, message.getChannel() - 1);
     if (message.isNoteOn())
-        fluid_synth_noteon(synth, channel, message.getNoteNumber(),
-                           juce::jlimit(1, 127, juce::roundToInt(message.getVelocity() * 127.0f)));
+    {
+        const auto transposed = juce::jlimit(0, 127,
+            message.getNoteNumber() + 12 * octaveShift.load(std::memory_order_relaxed));
+        activeNoteMap[static_cast<size_t>(channel)]
+                     [static_cast<size_t>(message.getNoteNumber())] = transposed;
+        // getVelocity() is already the raw 0-127 byte; multiplying by 127
+        // pinned every note to maximum velocity.
+        fluid_synth_noteon(synth, channel, transposed,
+                           juce::jlimit(1, 127, static_cast<int>(message.getVelocity())));
+    }
     else if (message.isNoteOff())
-        fluid_synth_noteoff(synth, channel, message.getNoteNumber());
+    {
+        auto& mapped = activeNoteMap[static_cast<size_t>(channel)]
+                                    [static_cast<size_t>(message.getNoteNumber())];
+        const auto transposed = mapped >= 0 ? mapped
+            : juce::jlimit(0, 127, message.getNoteNumber()
+                + 12 * octaveShift.load(std::memory_order_relaxed));
+        mapped = -1;
+        fluid_synth_noteoff(synth, channel, transposed);
+    }
     else if (message.isController())
         fluid_synth_cc(synth, channel, message.getControllerNumber(),
                        message.getControllerValue());

@@ -9,7 +9,13 @@ class HarmonizerEngine
 {
 public:
     enum class Algorithm : int { timeDomain = 0, lpc = 1, frequencyDomain = 2 };
-    void setAlgorithm(Algorithm algorithm) noexcept { selectedAlgorithm.store(static_cast<int>(algorithm), std::memory_order_relaxed); }
+    void setAlgorithm(Algorithm algorithm) noexcept
+    {
+        if (selectedAlgorithm.exchange(static_cast<int>(algorithm),
+                                       std::memory_order_relaxed)
+            != static_cast<int>(algorithm))
+            algorithmChangePending.store(true, std::memory_order_relaxed);
+    }
     Algorithm getAlgorithm() const noexcept { return static_cast<Algorithm>(selectedAlgorithm.load(std::memory_order_relaxed)); }
     void prepare(double sampleRate, int maximumBlockSize = 2048) noexcept;
     void reset() noexcept;
@@ -33,6 +39,10 @@ public:
     float getFdVoicedRms() const noexcept { return publishedFdVoicedRms.load(std::memory_order_relaxed); }
     float getFdHarmonyRms() const noexcept { return publishedFdHarmonyRms.load(std::memory_order_relaxed); }
     void analyzePitchBlock(const float* input, int numSamples) noexcept;
+    // Thread-safe requests from the message thread; both are applied on the
+    // audio thread at the start of the next processBlock call.
+    void requestAllNotesOff() noexcept { allNotesOffPending.store(true, std::memory_order_relaxed); }
+    void requestTimelineReset() noexcept { timelineResetPending.store(true, std::memory_order_relaxed); }
     void processBlock(const float* input, float* output, int numSamples,
                       const juce::MidiBuffer& midi, float dryWet, float outputGain,
                       int octaveShift = 0) noexcept;
@@ -75,6 +85,11 @@ private:
         1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<float, inputRingSize> inputHistory {};
     std::array<float, inputRingSize> residualHistory {};
+    // Control signals are stored on the input timeline and read back at the
+    // delayed output position, so voicing/transient decisions line up with
+    // the audio they gate instead of acting a full latency period early.
+    std::array<float, inputRingSize> voicedMixHistory {};
+    std::array<float, inputRingSize> transientMixHistory {};
     std::array<std::array<float, inputRingSize>, lpcOrder> formantCoefficientHistory {};
     // Smooth reflection coefficients, not direct-form LPC polynomial
     // coefficients. Every interpolated set remains stable by construction.
@@ -105,6 +120,17 @@ private:
     std::array<float, 16> targetPitchBendSemitones {};
     int latencySamples = 0;
     int activeOctaveShift = 0;
+    bool prepared = false;
+    bool timelineStale = false;
+    float jumpCandidateHz = 0.0f;
+    int jumpCandidateCount = 0;
+    int64_t pendingPitchMark = -1;
+    double pendingRefinedMark = 0.0;
+    double pendingSourcePeriod = 0.0;
+    int64_t pendingSourceHalfWindow = 0;
+    std::atomic<bool> allNotesOffPending { false };
+    std::atomic<bool> timelineResetPending { false };
+    std::atomic<bool> algorithmChangePending { false };
     std::atomic<int> selectedAlgorithm { static_cast<int>(Algorithm::lpc) };
     std::atomic<float> formantPreservation { 1.0f };
     std::atomic<float> transientProtection { 1.0f };
@@ -126,6 +152,9 @@ private:
     std::atomic<float> publishedFdHarmonyRms { 0.0f };
 
     float estimatePitch(float sensitivity, float& confidence) const noexcept;
+    void resetMarkTrain() noexcept;
+    bool acceptPitchEstimate(float estimate, float confidence,
+                             float& acceptedPitch) noexcept;
     void estimateFormantEnvelope() noexcept;
     void detectAndProcessPitchMark() noexcept;
     void processPitchMark(double mark, double sourcePeriod, double nextMark) noexcept;

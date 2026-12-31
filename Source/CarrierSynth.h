@@ -36,10 +36,13 @@ private:
         }
 
         void startNote(int midiNoteNumber, float velocity, juce::SynthesiserSound*,
-                       int) override
+                       int currentPitchWheelPosition) override
         {
             const auto shiftedNote = juce::jlimit(0, 127, midiNoteNumber + 12 * octave.load());
             baseFrequency = juce::MidiMessage::getMidiNoteInHertz(shiftedNote);
+            // Inherit the wheel position as it stands now; reusing this
+            // voice's previous position detuned new notes after a bend.
+            pitchWheel = juce::jlimit(0, 16383, currentPitchWheelPosition);
             updatePitchBend();
             level = velocity * 0.22f;
             phase = 0.0;
@@ -121,6 +124,11 @@ private:
             }
 
             auto* destination = output.getWritePointer(0, startSample);
+            const auto selectedWaveform = waveform.load(std::memory_order_relaxed);
+            // Match waveform RMS levels so switching carriers does not jump
+            // level (square is ~4.8 dB hotter than saw at equal peak).
+            const auto waveformGain = selectedWaveform == square ? 0.58f
+                : selectedWaveform == sine ? 0.82f : 1.0f;
             for (int i = 0; i < numSamples; ++i)
             {
                 if (!adsr.isActive())
@@ -132,7 +140,7 @@ private:
                 const auto phase01 = static_cast<float>(phase);
                 const auto phaseIncrement = static_cast<float>(frequency / sampleRate);
                 float sample = 0.0f;
-                switch (waveform.load())
+                switch (selectedWaveform)
                 {
                     // PolyBLEP removes the discontinuity's aliased high-frequency
                     // energy while retaining the dense harmonic spectrum a vocoder needs.
@@ -202,8 +210,6 @@ private:
                         // A vowel-coloured harmonic stack keeps the carrier rich while
                         // retaining a strong fundamental for stable pitch perception.
                         constexpr double detune[] = { 0.9965, 1.0, 1.0035 };
-                        constexpr float harmonics[] = { 1.0f, 0.46f, 0.30f,
-                                                        0.18f, 0.11f, 0.065f };
                         float choirSample = 0.0f;
                         for (size_t layer = 0; layer < 3; ++layer)
                         {
@@ -211,11 +217,18 @@ private:
                                 + 0.0015 * std::sin(choirVibratoPhases[layer]);
                             const auto layerIncrement = frequency * detune[layer]
                                 * vibrato / sampleRate;
-                            for (size_t harmonic = 0; harmonic < 6; ++harmonic)
+                            // Harmonics up to ~9 kHz: stopping at the sixth
+                            // left upper vocoder bands with nothing to shape
+                            // (a 220 Hz note ended at 1.32 kHz).
+                            for (int harmonic = 1; harmonic <= 40; ++harmonic)
                             {
+                                if (frequency * harmonic > 9000.0)
+                                    break;
+                                const auto weight = std::pow(
+                                    static_cast<float>(harmonic), -1.15f);
                                 const auto harmonicPhase = choirPhases[layer]
-                                    * static_cast<double>(harmonic + 1);
-                                choirSample += harmonics[harmonic]
+                                    * static_cast<double>(harmonic);
+                                choirSample += weight
                                     * static_cast<float>(std::sin(
                                         harmonicPhase * juce::MathConstants<double>::twoPi));
                             }
@@ -227,14 +240,15 @@ private:
                                 choirVibratoPhases[layer] / juce::MathConstants<double>::twoPi)
                                 * juce::MathConstants<double>::twoPi;
                         }
-                        sample = choirSample / 6.345f;
+                        sample = choirSample * 0.42f;
                         break;
                     }
                     case noise:    sample = random.nextFloat() * 2.0f - 1.0f; break;
                     default:       sample = std::sin(static_cast<float>(phase * juce::MathConstants<double>::twoPi)); break;
                 }
 
-                destination[i] += sample * level * adsr.getNextSample();
+                destination[i] += sample * waveformGain * level
+                                * adsr.getNextSample();
                 phase += phaseIncrement;
                 phase -= std::floor(phase);
                 pwmPhase += 0.23 / sampleRate;

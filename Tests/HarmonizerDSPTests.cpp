@@ -1194,7 +1194,7 @@ bool testSilenceProducesSilence()
     return peak < 1.0e-6f;
 }
 
-bool testNoMidiDryBlendIsGated()
+bool testNoMidiDryBlendPassesDry()
 {
     auto engine = std::make_unique<HarmonizerEngine>();
     engine->prepare(sampleRate, blockSize);
@@ -1215,7 +1215,9 @@ bool testNoMidiDryBlendIsGated()
             peak = std::max(peak, std::abs(value));
     }
     std::cout << "No-MIDI mixed-output peak: " << peak << '\n';
-    return peak < 1.0e-6f;
+    // Dry/wet at 35% wet must pass 65% of the dry input even with no
+    // harmony note held (0.5 amplitude * 0.65 = 0.325 expected peak).
+    return peak > 0.25f && peak < 0.40f;
 }
 
 bool testNoMidiProducesNoWetOutput()
@@ -1429,7 +1431,7 @@ int main()
     passed &= testSignalsmithStretchPolyphony();
     passed &= testSilenceProducesSilence();
     passed &= testNoMidiProducesNoWetOutput();
-    passed &= testNoMidiDryBlendIsGated();
+    passed &= testNoMidiDryBlendPassesDry();
     std::cout << (passed ? "All harmonizer DSP tests passed.\n"
                          : "One or more harmonizer DSP tests failed.\n");
     return passed ? 0 : 1;

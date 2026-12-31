@@ -49,7 +49,59 @@ void HarmonizerEngine::prepare(double sampleRate, int blockSize) noexcept
     latencySamples = static_cast<int>(std::ceil(currentSampleRate * 0.055));
     for (auto& voice : voices)
         voice.prepare();
+    prepared = true;
     reset();
+}
+
+void HarmonizerEngine::resetMarkTrain() noexcept
+{
+    havePitchMark = false;
+    previousPitchMark = -1;
+    previousPitchPeriod = 0.0;
+    pendingPitchMark = -1;
+    for (auto& voice : voices)
+        voice.synthesisMarkInitialized = false;
+}
+
+// Returns true when the estimate may steer the tracker. A single frame that
+// jumps more than seven semitones is usually a harmonic-selection error, so
+// it is rejected; but a genuine leap repeats at the new pitch, so three
+// consecutive consistent estimates there are accepted instead of decaying
+// through wrong pitches for half a second before reacquiring.
+bool HarmonizerEngine::acceptPitchEstimate(float estimate, float confidence,
+                                           float& acceptedPitch) noexcept
+{
+    if (estimate < minimumPitchHz || estimate > maximumPitchHz)
+    {
+        jumpCandidateHz = 0.0f;
+        jumpCandidateCount = 0;
+        return false;
+    }
+    const auto jumpSemitones = detectedPitchHz > 0.0f
+        ? std::abs(12.0f * std::log2(estimate / detectedPitchHz)) : 0.0f;
+    if (detectedPitchHz <= 0.0f || jumpSemitones <= 7.0f || confidence >= 0.97f)
+    {
+        jumpCandidateHz = 0.0f;
+        jumpCandidateCount = 0;
+        acceptedPitch = estimate;
+        return true;
+    }
+    if (jumpCandidateHz > 0.0f
+        && std::abs(12.0f * std::log2(estimate / jumpCandidateHz)) < 1.0f)
+        ++jumpCandidateCount;
+    else
+    {
+        jumpCandidateHz = estimate;
+        jumpCandidateCount = 1;
+    }
+    if (jumpCandidateCount >= 3)
+    {
+        jumpCandidateHz = 0.0f;
+        jumpCandidateCount = 0;
+        acceptedPitch = estimate;
+        return true;
+    }
+    return false;
 }
 
 void HarmonizerEngine::setFormantPreservation(float amount) noexcept
@@ -82,7 +134,7 @@ void HarmonizerEngine::setVoiceFormantBlend(int voiceIndex, float amount) noexce
     if (voiceIndex < 0 || voiceIndex >= voiceCount)
         return;
     voiceFormantBlends[static_cast<size_t>(voiceIndex)].store(
-        juce::jlimit(0.0f, 1.5f, amount), std::memory_order_relaxed);
+        juce::jlimit(0.0f, 1.0f, amount), std::memory_order_relaxed);
 }
 
 void HarmonizerEngine::reset() noexcept
@@ -105,6 +157,8 @@ void HarmonizerEngine::reset() noexcept
 
     inputHistory.fill(0.0f);
     residualHistory.fill(0.0f);
+    voicedMixHistory.fill(0.0f);
+    transientMixHistory.fill(0.0f);
     for (auto& coefficients : formantCoefficientHistory)
         coefficients.fill(0.0f);
     formantReflectionCoefficients.fill(0.0f);
@@ -131,6 +185,13 @@ void HarmonizerEngine::reset() noexcept
     pitchBendSemitones.fill(0.0f);
     targetPitchBendSemitones.fill(0.0f);
     activeOctaveShift = 0;
+    timelineStale = false;
+    jumpCandidateHz = 0.0f;
+    jumpCandidateCount = 0;
+    pendingPitchMark = -1;
+    pendingRefinedMark = 0.0;
+    pendingSourcePeriod = 0.0;
+    pendingSourceHalfWindow = 0;
     publishedPitchHz.store(0.0f, std::memory_order_relaxed);
     publishedPitchConfidence.store(0.0f, std::memory_order_relaxed);
     publishedGrainCoverage.store(0.0f, std::memory_order_relaxed);
@@ -141,6 +202,9 @@ void HarmonizerEngine::reset() noexcept
     publishedFdReconstructedRms.store(0.0f, std::memory_order_relaxed);
     publishedFdVoicedRms.store(0.0f, std::memory_order_relaxed);
     publishedFdHarmonyRms.store(0.0f, std::memory_order_relaxed);
+    publishedFdAnalysisRms.store(0.0f, std::memory_order_relaxed);
+    publishedFdInverseRms.store(0.0f, std::memory_order_relaxed);
+    publishedFdExtractedRms.store(0.0f, std::memory_order_relaxed);
 }
 
 float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) const noexcept
@@ -149,7 +213,12 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     // YIN-style difference analysis over a decimated ~43 ms window at 48 kHz.
     // The cumulative-mean normalized difference is less likely than a raw
     // autocorrelation maximum to lock onto a strong octave/subharmonic.
-    if (totalSamples < static_cast<uint64_t>(pitchWindowSize * 2))
+    // Decimate toward a ~24 kHz analysis rate at any device sample rate, so
+    // the window keeps spanning the same time (and the same minimum pitch)
+    // at 96/192 kHz instead of shrinking to half/quarter length.
+    const auto decimation = juce::jmax(1,
+        static_cast<int>(std::lround(currentSampleRate / 24000.0)));
+    if (totalSamples < static_cast<uint64_t>(pitchWindowSize * decimation))
         return 0.0f;
 
     std::array<float, pitchWindowSize> samples {};
@@ -165,11 +234,13 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     };
     for (int i = 0; i < pitchWindowSize; ++i)
     {
-        const auto absolute = newest - static_cast<int64_t>(pitchWindowSize - 1 - i) * 2;
+        const auto absolute = newest
+            - static_cast<int64_t>(pitchWindowSize - 1 - i) * decimation;
         double filtered = 0.0;
         for (int tap = 0; tap < static_cast<int>(decimationFilter.size()); ++tap)
         {
-            const auto sourceAbsolute = absolute - tap;
+            const auto sourceAbsolute = absolute
+                - static_cast<int64_t>(tap) * juce::jmax(1, decimation / 2);
             if (sourceAbsolute < 0)
                 continue;
             const auto source = inputHistory[
@@ -191,7 +262,7 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     if (energy / pitchWindowSize < 1.0e-7)
         return 0.0f;
 
-    const auto decimatedRate = currentSampleRate * 0.5;
+    const auto decimatedRate = currentSampleRate / static_cast<double>(decimation);
     const auto minLag = juce::jmax(2, static_cast<int>(decimatedRate / maximumPitchHz));
     const auto maxLag = juce::jmin(pitchWindowSize / 2,
                                   static_cast<int>(decimatedRate / minimumPitchHz));
@@ -201,7 +272,9 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     for (int lag = 1; lag <= maxLag; ++lag)
     {
         double sum = 0.0;
-        for (int i = 0; i < pitchWindowSize - lag; ++i)
+        // Fixed integration window (standard YIN): integrating fewer terms
+        // at longer lags biases the difference function toward subharmonics.
+        for (int i = 0; i < pitchWindowSize / 2; ++i)
         {
             const auto delta = static_cast<double>(samples[static_cast<size_t>(i)])
                              - samples[static_cast<size_t>(i + lag)];
@@ -258,16 +331,27 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
     if (bestLag == 0)
     {
         float bestValue = 1.0f;
+        float bestFallbackScore = std::numeric_limits<float>::max();
         for (int lag = minLag; lag <= maxLag; ++lag)
         {
             const auto value = normalizedDifference[static_cast<size_t>(lag)];
-            if (value >= bestValue)
+            const auto isTrough = lag == maxLag
+                ? value <= normalizedDifference[static_cast<size_t>(lag - 1)]
+                : value <= normalizedDifference[static_cast<size_t>(lag - 1)]
+                  && value <= normalizedDifference[static_cast<size_t>(lag + 1)];
+            if (!isTrough)
                 continue;
+            const auto continuity = expectedLag > 0.0f
+                ? std::abs(std::log2(static_cast<float>(lag) / expectedLag)) : 0.0f;
+            const auto score = value + continuityWeight * continuity;
+            if (score >= bestFallbackScore)
+                continue;
+            bestFallbackScore = score;
             bestValue = value;
             bestLag = lag;
         }
         const auto fallbackLimit = 0.24f + 0.26f * juce::jlimit(0.0f, 1.0f, sensitivity);
-        if (bestValue > fallbackLimit)
+        if (bestLag == 0 || bestValue > fallbackLimit)
             return 0.0f;
     }
 
@@ -322,7 +406,9 @@ void HarmonizerEngine::estimateFormantEnvelope() noexcept
 
     if (!std::isfinite(autocorrelation[0]) || autocorrelation[0] < 1.0e-8)
     {
-        targetFormantReflectionCoefficients.fill(0.0f);
+        // Hold the last vowel's envelope through silence. Zeroing it made
+        // the first tens of milliseconds of the next vowel reconstruct
+        // through a flat filter (dull, quiet attack after every pause).
         return;
     }
 
@@ -380,7 +466,9 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, double sourceCentre,
     // downward shift makes synthesis marks farther apart. Without this
     // overlap margin, low notes can expose gaps between adjacent grains.
     const auto requiredHalfWindow = juce::jmax(sourcePeriod, targetPeriod * 0.60);
-    const auto halfWindow = juce::jlimit(8, 1024,
+    const auto halfWindowCap = juce::jmax(1024,
+        static_cast<int>(currentSampleRate * 1024.0 / 48000.0));
+    const auto halfWindow = juce::jlimit(8, halfWindowCap,
         static_cast<int>(std::ceil(requiredHalfWindow)));
     const auto inverseHalf = 1.0f / static_cast<float>(halfWindow);
     const auto algorithm = getAlgorithm();
@@ -491,8 +579,14 @@ void HarmonizerEngine::scheduleGrain(PitchVoice& voice, double sourceCentre,
             inversePeak = juce::jmax(inversePeak, std::abs(sample));
             extractedEnergy += static_cast<double>(sample) * sample;
             ++extractedSamples;
+            // The grain already carries the analysis Hann window; accumulate
+            // analysis*extraction in the weights so overlap-add gain is
+            // unity instead of pitch-dependent (double-windowing loss).
+            const auto analysisWindow = 0.5f - 0.5f * std::cos(
+                2.0f * pi * static_cast<float>(frameIndex)
+                / static_cast<float>(fdFftSize - 1));
             voice.overlap[outputIndex] += sample * window;
-            voice.weights[outputIndex] += window;
+            voice.weights[outputIndex] += window * analysisWindow;
         }
         if (extractedSamples > 0)
             publishedFdExtractedRms.store(static_cast<float>(std::sqrt(extractedEnergy / extractedSamples)), std::memory_order_relaxed);
@@ -541,6 +635,12 @@ void HarmonizerEngine::processPitchMark(double mark, double sourcePeriod,
             voice.nextSynthesisMark = static_cast<double>(mark + latencySamples);
             voice.synthesisMarkInitialized = true;
         }
+        // Never let a stale mark train catch up by scheduling grains into
+        // output slots that were already read; those surface a ring-wrap
+        // later as a ghost repeat. Snap forward to the current mark.
+        if (voice.nextSynthesisMark - latencySamples
+            < midpoint - 4.0 * targetPeriod)
+            voice.nextSynthesisMark = static_cast<double>(mark + latencySamples);
 
         // Limit the loop defensively; the supported MIDI range and pitch range
         // keep the normal count well below this ceiling.
@@ -559,11 +659,45 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
 {
     if (detectedPitchHz < minimumPitchHz || detectedPitchHz > maximumPitchHz)
     {
-        havePitchMark = false;
-        previousPitchMark = -1;
-        previousPitchPeriod = 0.0;
-        for (auto& voice : voices)
-            voice.synthesisMarkInitialized = false;
+        resetMarkTrain();
+        return;
+    }
+
+    // A mark found on an earlier sample may still be waiting for its future
+    // grain half-window. Wait for it instead of re-running the full
+    // candidate/correlation search on every sample until it arrives.
+    if (pendingPitchMark >= 0)
+    {
+        if (static_cast<int64_t>(totalSamples) - 1
+            < pendingPitchMark + pendingSourceHalfWindow)
+            return;
+        if (previousPitchMark >= 0 && pendingPitchMark > previousPitchMark)
+        {
+            const auto useInput = getAlgorithm() == Algorithm::timeDomain;
+            const auto readSource = [this, useInput](int64_t absolute) noexcept
+            {
+                if (absolute < 0)
+                    return 0.0f;
+                const auto index = static_cast<size_t>(absolute) & inputRingMask;
+                return useInput ? inputHistory[index] : residualHistory[index];
+            };
+            const auto left = readSource(previousPitchMark - 1) * pitchMarkPolarity;
+            const auto centre = readSource(previousPitchMark) * pitchMarkPolarity;
+            const auto right = readSource(previousPitchMark + 1) * pitchMarkPolarity;
+            const auto curvature = left - 2.0f * centre + right;
+            const auto offset = std::abs(curvature) > 1.0e-9f
+                ? juce::jlimit(-0.5f, 0.5f, 0.5f * (left - right) / curvature)
+                : 0.0f;
+            processPitchMark(static_cast<double>(previousPitchMark) + offset,
+                             previousPitchPeriod > 0.0 ? previousPitchPeriod
+                                                       : pendingSourcePeriod,
+                             pendingRefinedMark);
+        }
+        previousPitchMark = pendingPitchMark;
+        previousPitchPeriod = pendingSourcePeriod;
+        nextExpectedPitchMark = static_cast<double>(pendingPitchMark)
+                              + pendingSourcePeriod;
+        pendingPitchMark = -1;
         return;
     }
 
@@ -758,7 +892,8 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
         const auto targetPeriod = currentSampleRate / targetHz;
         const auto requiredHalfWindow = juce::jmax(sourcePeriod, targetPeriod * 0.60);
         sourceHalfWindow = juce::jmax(sourceHalfWindow,
-            static_cast<int64_t>(juce::jlimit(8.0, 1024.0,
+            static_cast<int64_t>(juce::jlimit(8.0,
+                juce::jmax(1024.0, currentSampleRate * 1024.0 / 48000.0),
                 std::ceil(requiredHalfWindow))));
     }
     // FD-PSOLA analyses a full 2048-sample FFT frame centred on the
@@ -769,7 +904,13 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
         sourceHalfWindow = juce::jmax<int64_t>(sourceHalfWindow, fdFftSize / 2);
 
     if (static_cast<int64_t>(totalSamples) - 1 < bestMark + sourceHalfWindow)
+    {
+        pendingPitchMark = bestMark;
+        pendingRefinedMark = refinedMark;
+        pendingSourcePeriod = sourcePeriod;
+        pendingSourceHalfWindow = sourceHalfWindow;
         return;
+    }
 
     // Wait for the following analysis mark before assigning the pending
     // source grain. That lets each synthesis mark select its nearest source
@@ -835,6 +976,8 @@ void HarmonizerEngine::handleMidiMessage(const juce::MidiMessage& message,
         // Clear only the future scheduling horizon. Clearing both 32768-sample
         // rings on every MIDI note-on can stall the real-time audio callback
         // when a chord is played; grains outside this horizon are already spent.
+        if (slot->overlap.empty() || slot->weights.empty())
+            return;
         const auto clearHorizon = juce::jmin<int64_t>(
             static_cast<int64_t>(outputRingSize),
             static_cast<int64_t>(latencySamples) + 2048);
@@ -871,6 +1014,11 @@ void HarmonizerEngine::analyzePitchBlock(const float* input, int numSamples) noe
 {
     if (input == nullptr || numSamples <= 0)
         return;
+    // Pitch analysis keeps the input timeline moving while another mode
+    // runs, but marks, residual history and voice rings do not advance.
+    // Flag the timeline so processBlock rebuilds it on re-entry instead of
+    // scheduling grains from stale positions.
+    timelineStale = true;
     const auto sampleRate = static_cast<float>(currentSampleRate);
     const auto updateInterval = juce::jmax(1, static_cast<int>(currentSampleRate * 0.010));
     const auto trackingSensitivity = pitchSensitivity.load(std::memory_order_relaxed);
@@ -890,21 +1038,20 @@ void HarmonizerEngine::analyzePitchBlock(const float* input, int numSamples) noe
         float frameConfidence = 0.0f;
         const auto estimate = estimatePitch(trackingSensitivity, frameConfidence);
         publishedPitchConfidence.store(frameConfidence, std::memory_order_relaxed);
-        const auto inPitchRange = estimate >= minimumPitchHz && estimate <= maximumPitchHz;
-        const auto jumpSemitones = detectedPitchHz > 0.0f && inPitchRange
-            ? std::abs(12.0f * std::log2(estimate / detectedPitchHz)) : 0.0f;
-        const auto suspiciousJump = detectedPitchHz > 0.0f
-            && jumpSemitones > 7.0f && frameConfidence < 0.97f;
-        if (inPitchRange && !suspiciousJump)
+        float acceptedPitch = 0.0f;
+        const auto pitchAccepted = acceptPitchEstimate(
+            estimate, frameConfidence, acceptedPitch);
+        if (pitchAccepted)
         {
             pitchMissCount = 0;
-            if (detectedPitchHz > 0.0f)
+            if (detectedPitchHz > 0.0f
+                && std::abs(12.0f * std::log2(acceptedPitch / detectedPitchHz)) <= 7.0f)
                 // Follow confident periodic motion more closely to preserve natural vibrato and
                 // reduce pitch-envelope lag. Weak frames remain deliberately smoothed.
                 detectedPitchHz += (0.20f + 0.55f * frameConfidence)
-                                 * (estimate - detectedPitchHz);
+                                 * (acceptedPitch - detectedPitchHz);
             else
-                detectedPitchHz = estimate;
+                detectedPitchHz = acceptedPitch;
         }
         else if (detectedPitchHz > 0.0f)
         {
@@ -925,11 +1072,47 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
                                     const juce::MidiBuffer& midi, float dryWet,
                                     float outputGain, int octaveShift) noexcept
 {
-    if (numSamples <= 0 || numSamples > maximumBlockSize || output == nullptr)
+    if (numSamples <= 0 || numSamples > maximumBlockSize || output == nullptr
+        || !prepared)
     {
         if (output != nullptr && numSamples > 0)
             juce::FloatVectorOperations::clear(output, numSamples);
         return;
+    }
+
+    if (timelineResetPending.exchange(false, std::memory_order_relaxed))
+        timelineStale = true;
+    if (allNotesOffPending.exchange(false, std::memory_order_relaxed))
+        for (auto& voice : voices)
+            voice.stop();
+    if (algorithmChangePending.exchange(false, std::memory_order_relaxed))
+    {
+        // Grains from the previous algorithm must not mix with the new
+        // algorithm's grains in the same overlap rings.
+        for (auto& voice : voices)
+        {
+            std::fill(voice.overlap.begin(), voice.overlap.end(), 0.0f);
+            std::fill(voice.weights.begin(), voice.weights.end(), 0.0f);
+        }
+        resetMarkTrain();
+    }
+    if (timelineStale)
+    {
+        // Re-entering after another mode ran (or after a timeline reset):
+        // drop scheduled grains, restart the mark train, and seed the
+        // residual history from the current input waveform so the first
+        // grains read current audio rather than stale ring contents.
+        timelineStale = false;
+        for (auto& voice : voices)
+        {
+            std::fill(voice.overlap.begin(), voice.overlap.end(), 0.0f);
+            std::fill(voice.weights.begin(), voice.weights.end(), 0.0f);
+            voice.formantState.fill(0.0f);
+        }
+        residualHistory = inputHistory;
+        voicedMixHistory.fill(0.0f);
+        transientMixHistory.fill(0.0f);
+        resetMarkTrain();
     }
 
     const auto clampedOctaveShift = juce::jlimit(-2, 2, octaveShift);
@@ -1042,28 +1225,28 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
                 float frameConfidence = 0.0f;
                 const auto estimate = estimatePitch(trackingSensitivity, frameConfidence);
                 publishedPitchConfidence.store(frameConfidence, std::memory_order_relaxed);
-                const auto inPitchRange = estimate >= minimumPitchHz && estimate <= maximumPitchHz;
-                const auto jumpSemitones = detectedPitchHz > 0.0f && inPitchRange
-                    ? std::abs(12.0f * std::log2(estimate / detectedPitchHz)) : 0.0f;
                 // A weak frame that suddenly moves by more than seven semitones
                 // is usually a harmonic/octave-selection error, not a human
-                // vocal transition. Keep the previous track rather than
-                // steering the PSOLA mark train toward that outlier.
-                const auto suspiciousJump = detectedPitchHz > 0.0f
-                    && jumpSemitones > 7.0f && frameConfidence < 0.97f;
-                if (inPitchRange && !suspiciousJump)
+                // vocal transition. acceptPitchEstimate rejects single-frame
+                // jumps but accepts a genuine leap after three consistent
+                // estimates at the new pitch.
+                float acceptedPitch = 0.0f;
+                const auto pitchAccepted = acceptPitchEstimate(
+                    estimate, frameConfidence, acceptedPitch);
+                if (pitchAccepted)
                 {
                     pitchMissCount = 0;
-                    if (detectedPitchHz > 0.0f)
+                    if (detectedPitchHz > 0.0f
+                        && std::abs(12.0f * std::log2(acceptedPitch / detectedPitchHz)) <= 7.0f)
                     {
                         // Let strong periodic frames follow real vocal motion
                         // more quickly; retain the existing smooth response
                         // for marginal frames to avoid adding audible jitter.
                         const auto smoothing = 0.12f + 0.35f * frameConfidence;
-                        detectedPitchHz += smoothing * (estimate - detectedPitchHz);
+                        detectedPitchHz += smoothing * (acceptedPitch - detectedPitchHz);
                     }
                     else
-                        detectedPitchHz = estimate;
+                        detectedPitchHz = acceptedPitch;
                 }
                 else if (detectedPitchHz > 0.0f)
                 {
@@ -1148,6 +1331,11 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
                          && detectedPitchHz <= maximumPitchHz;
         voicedMix += ((voiced ? 1.0f : 0.0f) - voicedMix)
                    * (voiced ? voicedAttack : voicedRelease);
+        // Store control signals on the input timeline; they are read back
+        // at the delayed output position below so they gate the audio they
+        // were measured from, not audio from a latency period earlier.
+        voicedMixHistory[historyIndex] = voicedMix;
+        transientMixHistory[historyIndex] = transientMix;
 
         // Keep the pitch-mark timeline running through short plosive bursts.
         // Transient protection is handled by the latency-aligned direct blend
@@ -1163,15 +1351,21 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
         // below preserves the plosive without letting it reset grain timing.
         if (detectedPitchHz >= minimumPitchHz && detectedPitchHz <= maximumPitchHz)
             detectAndProcessPitchMark();
+        else if (havePitchMark || pendingPitchMark >= 0)
+            resetMarkTrain();
 
         const auto delayedAbsolute = absolute - latencySamples;
         const auto delayedInput = delayedAbsolute >= 0
             ? inputHistory[static_cast<size_t>(delayedAbsolute) & inputRingMask] : 0.0f;
+        const auto delayedVoicedMix = delayedAbsolute >= 0
+            ? voicedMixHistory[static_cast<size_t>(delayedAbsolute) & inputRingMask]
+            : 0.0f;
+        const auto delayedTransientMix = delayedAbsolute >= 0
+            ? transientMixHistory[static_cast<size_t>(delayedAbsolute) & inputRingMask]
+            : 0.0f;
         float voicedHarmony = 0.0f;
         float unvoicedGain = 0.0f;
         int activeCount = 0;
-        float voiceLevelSum = 0.0f;
-        float dryGate = 0.0f;
         float grainFallbackGain = 0.0f;
         double fdSamplePsolaEnergy = 0.0;
         double fdSampleReconstructedEnergy = 0.0;
@@ -1212,10 +1406,6 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             else
                 voice.envelope += (1.0f - voice.envelope) * attackCoefficient;
 
-            // Gate dry blend with the MIDI voice envelope. This preserves a
-            // smooth note attack/release while preventing input leakage when
-            // no key is held.
-            dryGate = juce::jmax(dryGate, voice.envelope);
 
             // Reconstruct the source vocal-tract spectral envelope after
             // pitch-shifting the LPC residual. Coefficients are read from the
@@ -1284,7 +1474,6 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             grainFallbackGain = juce::jmax(grainFallbackGain,
                 voiceLevel * (1.0f - voice.grainBlend));
             unvoicedGain = juce::jmax(unvoicedGain, voiceLevel);
-            voiceLevelSum += voiceLevel;
             ++activeCount;
         }
 
@@ -1300,11 +1489,13 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
         // Unvoiced consonants contain no stable pitch to transpose. Route them
         // once, shared by the active chord, instead of summing an identical dry
         // consonant through every voice (which boosts S/SH/F levels by sqrt(N)).
-        // Average the active voices by their velocity/envelope weights. An
-        // RMS normalization lets coherent notes add up and can clip as more
-        // keys are held; a weighted mean keeps chord level predictable.
-        const auto normalization = voiceLevelSum > 1.0e-8f
-            ? 1.0f / voiceLevelSum : 0.0f;
+        // Normalize by sqrt(active voices), not by the summed voice levels:
+        // dividing by the level sum cancelled velocity (and the attack
+        // envelope) out of the voiced path entirely, so a soft note was as
+        // loud as a hard one. sqrt(N) keeps incoherent chord RMS roughly
+        // constant while preserving each note's played level.
+        const auto normalization = activeCount > 0
+            ? 1.0f / std::sqrt(static_cast<float>(activeCount)) : 0.0f;
         // Unvoiced consonants remain shared across the chord. During voiced
         // sections, each voice crossfades smoothly to the delayed source only
         // when its PSOLA grain train is unavailable. The fallback gain uses
@@ -1313,8 +1504,8 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
         // unvoiced consonants needed for intelligibility. Never substitute a
         // delayed copy of the pitched vowel when a PSOLA grain is missing:
         // that was perceived as dry vocal leaking through at 100% wet.
-        auto harmony = voicedHarmony * normalization * voicedMix
-            + delayedInput * ((1.0f - voicedMix) * unvoicedGain);
+        auto harmony = voicedHarmony * normalization * delayedVoicedMix
+            + delayedInput * ((1.0f - delayedVoicedMix) * unvoicedGain);
         if ((absolute % static_cast<uint64_t>(updateInterval)) == 0)
         {
             const auto coverage = activeCount > 0
@@ -1323,19 +1514,23 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             publishedGrainCoverage.store(coverage, std::memory_order_relaxed);
         }
         // Briefly favour the latency-aligned direct signal at detected attacks.
-        // This avoids smearing plosives and sharp consonant onsets across PSOLA grains.
-        const auto unvoicedTransient = delayedInput * unvoicedGain
-                                      * (1.0f - voicedMix);
-        harmony += transientMix * transientAmount
-                 * (unvoicedTransient - harmony);
+        // This avoids smearing plosives and sharp consonant onsets across PSOLA
+        // grains. The target is the direct signal at the played level; the
+        // previous (1 - voicedMix) factor made the target zero during held
+        // notes, so protection only ducked the vowel.
+        const auto directTransient = delayedInput * unvoicedGain;
+        harmony += delayedTransientMix * transientAmount
+                 * (directTransient - harmony);
         if (getAlgorithm() != Algorithm::timeDomain)
         {
-            const auto voicedSample = voicedHarmony * normalization * voicedMix;
+            const auto voicedSample = voicedHarmony * normalization * delayedVoicedMix;
             fdVoicedEnergy += static_cast<double>(voicedSample) * voicedSample;
             fdHarmonyEnergy += static_cast<double>(harmony) * harmony;
             ++fdMeasuredSamples;
         }
-        output[i] = (delayedInput * (1.0f - mix) * dryGate
+        // Dry/wet means what it says: 0% is the (latency-aligned) dry input
+        // whether or not a harmony note is held.
+        output[i] = (delayedInput * (1.0f - mix)
                    + harmony * mix) * outputGain;
     }
     if (fdMeasuredSamples > 0)

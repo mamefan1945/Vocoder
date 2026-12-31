@@ -189,6 +189,17 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
                 ? juce::Colour(0xffffffff) : juce::Colour(0xffffffff));
         if (mode != 3 && harmonyMidiPlaying.load(std::memory_order_relaxed))
             stopHarmonyMidiPlayback();
+        // Notes held across a mode switch strand voices: the harmonizer
+        // only receives MIDI in Harmonizer mode, so a note-off after
+        // switching away never reaches it. Release everything and reset
+        // engine state on the audio thread at the next block.
+        for (int channel = 1; channel <= 16; ++channel)
+            keyboardState.allNotesOff(channel);
+        keyboardComponent.clearLockedNotes();
+        pitchFollowNote = -1;
+        harmonizer.requestAllNotesOff();
+        harmonizer.requestTimelineReset();
+        engineResetPending.store(true, std::memory_order_relaxed);
         updateModeControls();
     };
     addAndMakeVisible(processingMode);
@@ -209,6 +220,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
         if (processingMode.getSelectedId() == 2)
             engineDisplay.setText(engineName, juce::dontSendNotification);
         statusLabel.setText(juce::String(engineName) + " selected", juce::dontSendNotification);
+        updateModeControls();
     };
     addAndMakeVisible(vocoderEngineSelector);
 
@@ -266,6 +278,16 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     waveform.onChange = [this]
     {
         const auto selected = waveform.getSelectedId();
+        // Only one carrier engine renders per block, so crossing the
+        // oscillator/SoundFont boundary with notes held strands them in
+        // the engine that stops rendering. Release notes on the crossing.
+        if ((selected == 8) != useSoundFontCarrier.load(std::memory_order_relaxed))
+        {
+            for (int channel = 1; channel <= 16; ++channel)
+                keyboardState.allNotesOff(channel);
+            keyboardComponent.clearLockedNotes();
+            pitchFollowNote = -1;
+        }
         useSoundFontCarrier.store(selected == 8, std::memory_order_relaxed);
         if (selected != 8)
             carrierSynth.setWaveform(selected == 9 ? CarrierSynth::analogStack : selected - 1);
@@ -381,6 +403,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     {
         const auto shift = octave.getSelectedId() - 3;
         carrierSynth.setOctave(shift);
+        soundFontEngine.setOctave(shift);
         harmonizerOctaveShift.store(shift, std::memory_order_relaxed);
     };
     addAndMakeVisible(octave);
@@ -483,7 +506,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
         auto& label = harmonizerVoiceFormantLabels[static_cast<size_t>(voice)];
         auto& slider = harmonizerVoiceFormantSliders[static_cast<size_t>(voice)];
         configureControl(slider, label, "V" + juce::String(voice + 1) + " Formant",
-                         0.0, 150.0, 1.0, 100.0, " %");
+                         0.0, 100.0, 1.0, 100.0, " %");
         slider.setTooltip("Per-voice formant-preservation blend for harmony voice " + juce::String(voice + 1)
                           + ". 100% preserves the vocal-tract character; lower values allow more pitch-shift coloration.");
         harmonizer.setVoiceFormantBlend(voice, 1.0f);
@@ -915,8 +938,20 @@ void MainComponent::updateModeControls()
     show(filterBandCount, vocoderMode);
     show(filterQLabel, vocoderMode);
     show(filterQSlider, vocoderMode);
+    // Attack/release/range/formant/gate/articulation/unvoiced/sibilance/
+    // bands/Q only drive the Classic engine; disable them (rather than
+    // leaving dead controls) in LPC/FFT modes.
+    const auto classicEngine = vocoderEngineSelector.getSelectedId() == 1;
+    for (auto* control : { &attackTime, &releaseTime, &lowFrequency,
+                           &highFrequency, &formantShiftSlider,
+                           &gateThresholdSlider, &articulationLiftSlider,
+                           &unvoicedNoiseSlider, &sibilanceSlider,
+                           &filterQSlider })
+        control->setEnabled(classicEngine);
+    filterBandCount.setEnabled(classicEngine);
     show(formantPreservationLabel, harmonizerMode);
     show(formantPreservationSlider, harmonizerMode);
+    formantPreservationSlider.setEnabled(harmonizerAlgorithm.getSelectedId() != 1);
     const auto supportsFormantReconstruction = harmonizerAlgorithm.getSelectedId() != 1;
     for (int voice = 0; voice < 8; ++voice)
     {
@@ -2024,7 +2059,7 @@ void MainComponent::applyPreset(const juce::var& preset)
     carrierSource.setSelectedId(juce::jlimit(1, 2,
         static_cast<int>(preset.getProperty("carrierSource", carrierSource.getSelectedId()))),
         juce::sendNotificationSync);
-    waveform.setSelectedId(juce::jlimit(1, 8,
+    waveform.setSelectedId(juce::jlimit(1, 9,
         static_cast<int>(preset.getProperty("waveform", waveform.getSelectedId()))),
         juce::sendNotificationSync);
     octave.setSelectedId(juce::jlimit(1, 5,
@@ -2329,7 +2364,7 @@ void MainComponent::audioDeviceAboutToStart(juce::AudioIODevice* device)
                     + juce::String(bufferSize) + " samples | device-reported I/O "
                     + juce::String(1000.0 * static_cast<double>(inputLatency + outputLatency)
                                    / juce::jmax(1.0, sampleRate), 1) + " ms"
-                    + " | Harmonizer lookahead ~70 ms"
+                    + " | Harmonizer lookahead ~55 ms"
                 : "No audio device active";
             safeThis->statusLabel.setText(message, juce::dontSendNotification);
         }
@@ -2430,6 +2465,16 @@ void MainComponent::processAudio(const float* const* inputChannelData,
                                  const juce::MidiBuffer& midi,
                                  const float* prerecordedVoice)
 {
+    if (engineResetPending.exchange(false, std::memory_order_relaxed))
+    {
+        // Mode switch: clear stale envelopes/resonances so returning to a
+        // mode does not replay state from before the switch.
+        vocoder.reset();
+        lpcVocoder.reset();
+        fftVocoder.reset();
+        carrierReleaseHoldSamples = 0;
+        carrierGateGain = 0.0f;
+    }
     const auto gain = outputGain.load();
     const auto mode = selectedMode.load();
     const auto vocoderEnabled = mode == 1;
@@ -2449,13 +2494,24 @@ void MainComponent::processAudio(const float* const* inputChannelData,
     const auto preview = previewCarrier.load(std::memory_order_relaxed);
 
     // The internal synth is silent between MIDI notes, but filter/envelope
-    // state can otherwise leave a residual vocoder signal. Require a held
-    // MIDI note before processing the internal-carrier path. External carrier
-    // mode remains independently usable without MIDI keys.
+    // state can otherwise leave a residual vocoder signal. Gate the
+    // internal carrier on held notes, but hold the gate open briefly after
+    // release (with a short ramp) so the synth/SoundFont release tail is
+    // not hard-cut on every note-off. External carrier mode remains
+    // independently usable without MIDI keys.
     bool hasActiveMidiNote = false;
     if (!externalCarrier)
         for (int note = 0; note < 128 && !hasActiveMidiNote; ++note)
             hasActiveMidiNote = keyboardState.isNoteOnForChannels(0xffff, note);
+    const auto sampleRate = juce::jmax(1.0, audioSampleRate.load(std::memory_order_relaxed));
+    if (hasActiveMidiNote)
+        carrierReleaseHoldSamples = static_cast<int>(sampleRate * 0.40);
+    else if (carrierReleaseHoldSamples > 0)
+        carrierReleaseHoldSamples = juce::jmax(0, carrierReleaseHoldSamples - numSamples);
+    const auto carrierGateTarget = (externalCarrier || hasActiveMidiNote
+                                    || carrierReleaseHoldSamples > 0) ? 1.0f : 0.0f;
+    const auto carrierGateCoefficient = static_cast<float>(
+        1.0 - std::exp(-1.0 / (0.003 * sampleRate)));
 
     std::array<float, 2> blockInputPeaks {};
     std::array<float, 2> blockOutputPeaks {};
@@ -2477,14 +2533,15 @@ void MainComponent::processAudio(const float* const* inputChannelData,
         // Each processing mode must use its own engine output. In particular,
         // do not fall back to the dry microphone in Harmonizer mode: the
         // harmonizer buffer already contains the dry/wet mix and output gain.
-        const auto carrierReady = externalCarrier || hasActiveMidiNote;
+        carrierGateGain += (carrierGateTarget - carrierGateGain)
+                         * carrierGateCoefficient;
         // Keep the analysis/envelope state moving even when no internal MIDI
         // note is held. Passing silence as the carrier lets speech envelopes
         // decay naturally without freezing stale state between notes.
         float vocoderOutput = 0.0f;
         if (vocoderEnabled)
         {
-            const auto carrier = carrierReady ? synth : 0.0f;
+            const auto carrier = synth * carrierGateGain;
             const auto requestedEngine = juce::jlimit(0, 2,
                 selectedVocoderEngine.load(std::memory_order_relaxed));
             if (requestedEngine != audioCurrentVocoderEngine)
@@ -2528,14 +2585,24 @@ void MainComponent::processAudio(const float* const* inputChannelData,
             }
         }
         const auto harmonizerOutput = harmonizerEnabled
+                && harmonizerBuffer.getNumSamples() > sample
             ? harmonizerBuffer.getReadPointer(0)[sample]
             : 0.0f;
         const auto passThroughOutput = mode == 0 ? voice * gain : 0.0f;
         const auto microphoneOutput = monitorMic && vocoderEnabled ? voice * gain : 0.0f;
         const auto carrierSignal = externalCarrier ? external : synth;
         const auto carrierOutput = preview && !harmonizerEnabled ? carrierSignal * gain : 0.0f;
-        const auto output = passThroughOutput + vocoderOutput + harmonizerOutput
-                          + microphoneOutput + carrierOutput;
+        auto output = passThroughOutput + vocoderOutput + harmonizerOutput
+                    + microphoneOutput + carrierOutput;
+        if (!std::isfinite(output))
+            output = 0.0f;
+        // Soft-knee limiter on the summed output: chords, monitor/preview
+        // additions and Output up to 2x previously clipped with no
+        // protection (and meters clamped at 0 dBFS hid by how much).
+        const auto magnitude = std::abs(output);
+        if (magnitude > 0.85f)
+            output = std::copysign(0.85f + 0.15f * std::tanh(
+                (magnitude - 0.85f) / 0.15f), output);
 
         for (int channel = 0; channel < numOutputChannels; ++channel)
         {

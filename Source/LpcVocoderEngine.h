@@ -38,6 +38,7 @@ private:
     float carrierRms = 0.0f;
     float unvoicedAmount = 0.0f;
     float outputEnvelope = 0.0f;
+    float deEmphasisState = 0.0f;
     double sampleRate = 44100.0;
     std::atomic<float> dryWet { 1.0f };
     std::atomic<float> outputGain { 1.0f };

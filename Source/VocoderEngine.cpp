@@ -103,6 +103,12 @@ void VocoderEngine::reset()
 float VocoderEngine::processSample(float modulator, float externalCarrier, bool useExternalCarrier,
                                    float internalCarrier)
 {
+    if (!std::isfinite(modulator))
+        modulator = 0.0f;
+    if (!std::isfinite(externalCarrier))
+        externalCarrier = 0.0f;
+    if (!std::isfinite(internalCarrier))
+        internalCarrier = 0.0f;
     const auto carrier = useExternalCarrier ? externalCarrier : internalCarrier;
     const auto low = lowFrequency.load(std::memory_order_relaxed);
     const auto high = highFrequency.load(std::memory_order_relaxed);
@@ -294,8 +300,7 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         // prominence is lifted, so broad vowel resonances remain broad and
         // spectral valleys are not artificially filled. Fade this out for
         // unvoiced sounds so fricative handling remains independent.
-        const auto peakCentre = 0.5f * static_cast<float>(lower + upper);
-        const auto peakIndex = juce::roundToInt(peakCentre);
+        const auto peakIndex = juce::roundToInt(sourcePosition);
         float localFormantFloor = 0.0f;
         float localFormantWeight = 0.0f;
         for (int offset = -2; offset <= 2; ++offset)
@@ -382,9 +387,12 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
     }
 
     // Keep headroom while avoiding an unnecessarily quiet wet signal.
-    wetOutput *= 0.55f * outputGain.load(std::memory_order_relaxed);
+    // Output gain applies to the dry portion too; previously dry bypassed
+    // it, so Output=0 still passed dry voice at full level.
+    wetOutput *= 0.55f;
     const auto mix = dryWet.load(std::memory_order_relaxed);
-    return wetOutput * mix + modulator * (1.0f - mix);
+    return (wetOutput * mix + modulator * (1.0f - mix))
+         * outputGain.load(std::memory_order_relaxed);
 }
 
 void VocoderEngine::setAttackMs(float milliseconds) noexcept
@@ -493,6 +501,12 @@ void VocoderEngine::applyPendingConfiguration() noexcept
         modulatorFilters[index].coefficients = config.coefficients[index];
         carrierFilters[index].coefficients = config.coefficients[index];
         sibilanceNoiseFilters[index].coefficients = config.coefficients[index];
+        // State from the previous band layout is meaningless under new
+        // coefficients; keeping it produced a transient burst on band/Q
+        // changes mid-note.
+        modulatorFilters[index].reset();
+        carrierFilters[index].reset();
+        sibilanceNoiseFilters[index].reset();
     }
     for (int band = activeBandCount; band < maxBandCount; ++band)
     {
@@ -511,9 +525,12 @@ void VocoderEngine::updateEnvelopeTimes() noexcept
 {
     const auto attackSeconds = attackMs.load(std::memory_order_relaxed) * 0.001f;
     const auto releaseSeconds = releaseMs.load(std::memory_order_relaxed) * 0.001f;
-    attackCoefficient.store(std::exp(-1.0f / (attackSeconds * static_cast<float>(currentSampleRate))),
+    // Envelopes smooth power and then take sqrt, so the amplitude time
+    // constant is half the power time constant. The factor of two makes
+    // the labelled attack/release times the actual amplitude times.
+    attackCoefficient.store(std::exp(-2.0f / (attackSeconds * static_cast<float>(currentSampleRate))),
                             std::memory_order_relaxed);
-    releaseCoefficient.store(std::exp(-1.0f / (releaseSeconds * static_cast<float>(currentSampleRate))),
+    releaseCoefficient.store(std::exp(-2.0f / (releaseSeconds * static_cast<float>(currentSampleRate))),
                              std::memory_order_relaxed);
     for (size_t band = 0; band < maxBandCount; ++band)
     {
@@ -521,7 +538,7 @@ void VocoderEngine::updateEnvelopeTimes() noexcept
             bandAttackScales[band].load(std::memory_order_relaxed));
         const auto effectiveAttackSeconds = attackSeconds * scale;
         bandAttackCoefficients[band].store(
-            std::exp(-1.0f / (effectiveAttackSeconds * static_cast<float>(currentSampleRate))),
+            std::exp(-2.0f / (effectiveAttackSeconds * static_cast<float>(currentSampleRate))),
             std::memory_order_relaxed);
     }
 }

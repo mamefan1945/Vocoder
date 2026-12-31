@@ -86,6 +86,7 @@ private:
             setWantsKeyboardFocus(true);
         }
 
+        void clearLockedNotes() { lockedNotes.fill(false); }
         void mouseDown(const juce::MouseEvent& event) override;
         void mouseUp(const juce::MouseEvent& event) override;
         void mouseDrag(const juce::MouseEvent& event) override;
@@ -374,6 +375,10 @@ private:
     std::atomic<bool> monitorMicrophone { false };
     std::atomic<bool> previewCarrier { false };
     std::atomic<bool> useTestAudio { false };
+    std::atomic<bool> engineResetPending { false };
+    // Audio-thread-only carrier gate state (release tail hold + ramp).
+    int carrierReleaseHoldSamples = 0;
+    float carrierGateGain = 0.0f;
     bool speechTestRunning = false;
     bool applyingCarrierPreset = false;
 
