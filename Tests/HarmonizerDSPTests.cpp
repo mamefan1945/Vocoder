@@ -1441,16 +1441,25 @@ bool testAutoKeyHarmony()
 
 bool testAutoKeyDetection()
 {
-    // Sing a C-major scale; detection should settle on C major.
+    // Sing a tonic-weighted C-major phrase ending on a held C; detection
+    // should settle on C major. (An equal-duration scale is genuinely
+    // ambiguous between C major and A minor, so the phrase weights the
+    // tonic the way real singing does.)
     auto engine = std::make_unique<HarmonizerEngine>();
     engine->setAlgorithm(HarmonizerEngine::Algorithm::lpc);
     engine->prepare(sampleRate, blockSize);
     engine->setHarmonySource(HarmonizerEngine::HarmonySource::autoKeyDetect);
     engine->setIntervalPreset(0);
-    constexpr std::array<double, 8> scaleHz {
-        261.626, 293.665, 329.628, 349.228, 391.995, 440.0, 493.883, 523.251 };
-    constexpr double secondsPerNote = 0.40;
-    const auto total = static_cast<size_t>(sampleRate * secondsPerNote * scaleHz.size());
+    struct PhraseNote { double hz; double seconds; };
+    constexpr std::array<PhraseNote, 11> phrase {{
+        { 261.626, 0.60 }, { 329.628, 0.40 }, { 391.995, 0.40 },
+        { 329.628, 0.40 }, { 349.228, 0.40 }, { 329.628, 0.40 },
+        { 293.665, 0.40 }, { 261.626, 0.80 }, { 391.995, 0.40 },
+        { 493.883, 0.40 }, { 523.251, 1.20 } }};
+    double phraseSeconds = 0.0;
+    for (const auto& note : phrase)
+        phraseSeconds += note.seconds;
+    const auto total = static_cast<size_t>(sampleRate * phraseSeconds);
     std::array<float, blockSize> input {};
     std::array<float, blockSize> output {};
     juce::MidiBuffer midi;
@@ -1460,9 +1469,18 @@ bool testAutoKeyDetection()
     {
         const auto count = static_cast<int>(std::min(
             static_cast<size_t>(blockSize), total - position));
-        const auto noteIndex = std::min(scaleHz.size() - 1,
-            static_cast<size_t>(position / (sampleRate * secondsPerNote)));
-        const auto frequency = scaleHz[noteIndex];
+        const auto elapsed = static_cast<double>(position) / sampleRate;
+        double noteStart = 0.0;
+        double frequency = phrase.back().hz;
+        for (const auto& note : phrase)
+        {
+            if (elapsed < noteStart + note.seconds)
+            {
+                frequency = note.hz;
+                break;
+            }
+            noteStart += note.seconds;
+        }
         for (int i = 0; i < count; ++i)
         {
             input[static_cast<size_t>(i)] = static_cast<float>(
@@ -1476,7 +1494,7 @@ bool testAutoKeyDetection()
     const auto root = engine->getDetectedKeyRoot();
     const auto minor = engine->getDetectedKeyIsMinor();
     const auto confidence = engine->getDetectedKeyConfidence();
-    std::cout << "Auto key detection (C major scale): root=" << root
+    std::cout << "Auto key detection (C major phrase): root=" << root
               << ", minor=" << minor << ", confidence=" << confidence << '\n';
     return root == 0 && !minor;
 }
