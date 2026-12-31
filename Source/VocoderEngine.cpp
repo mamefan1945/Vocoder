@@ -74,6 +74,16 @@ void VocoderEngine::prepare(double sampleRate)
     plosiveSlowReleaseCoefficient = std::exp(-1.0f / (0.012f * static_cast<float>(currentSampleRate)));
     carrierActivityAttackCoefficient = std::exp(-1.0f / (0.001f * static_cast<float>(currentSampleRate)));
     carrierActivityReleaseCoefficient = std::exp(-1.0f / (0.020f * static_cast<float>(currentSampleRate)));
+    agcFastCoefficient = 1.0f - std::exp(-1.0f / (0.020f * static_cast<float>(currentSampleRate)));
+    agcSlowCoefficient = 1.0f - std::exp(-1.0f / (0.400f * static_cast<float>(currentSampleRate)));
+    agcGainCoefficient = 1.0f - std::exp(-1.0f / (0.200f * static_cast<float>(currentSampleRate)));
+    // Sibilance bypass: two cascaded high-pass sections (~24 dB/octave)
+    // above the filterbank's 8 kHz ceiling, carrying the real fricative
+    // spectrum instead of shaped noise alone.
+    const auto bypassCoefficients = juce::dsp::IIR::Coefficients<float>::makeHighPass(
+        currentSampleRate, juce::jmin(5500.0, currentSampleRate * 0.40), 0.7071f);
+    sibilanceBypassFilter1.coefficients = bypassCoefficients;
+    sibilanceBypassFilter2.coefficients = bypassCoefficients;
     updateEnvelopeTimes();
     reset();
 }
@@ -86,6 +96,10 @@ void VocoderEngine::reset()
         filter.reset();
     for (auto& filter : sibilanceNoiseFilters)
         filter.reset();
+    sibilanceBypassFilter1.reset();
+    sibilanceBypassFilter2.reset();
+    agcPower = 0.0f;
+    agcGain = 1.0f;
     noiseState = 0x6d2b79f5u;
     previousModulator = 0.0f;
     previousPreEmphasisInput = 0.0f;
@@ -112,7 +126,6 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
     const auto carrier = useExternalCarrier ? externalCarrier : internalCarrier;
     const auto low = lowFrequency.load(std::memory_order_relaxed);
     const auto high = highFrequency.load(std::memory_order_relaxed);
-    const auto release = releaseCoefficient.load(std::memory_order_relaxed);
     const auto shift = formantShift.load(std::memory_order_relaxed);
     const auto articulationAmount = articulationLift.load(std::memory_order_relaxed);
     const auto noiseAmount = unvoicedNoise.load(std::memory_order_relaxed);
@@ -128,11 +141,30 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
     // the final decision also considers energy in the upper analysis bands.
     const auto crossedZero = (modulator >= 0.0f) != (previousModulator >= 0.0f);
     previousModulator = modulator;
+    // Slow modulator AGC. The gate threshold and modulation curve are
+    // calibrated in absolute RMS; without level normalization a quiet or
+    // distant mic loses consonants to the gate and a loud mic saturates
+    // every band flat. Track broadband RMS (fast down, slow up), steer
+    // gain toward a 0.10 RMS operating point, and freeze the gain during
+    // silence so room noise is not pumped up between words. Dry output
+    // keeps the original level; only analysis/bypass are normalized.
+    const auto modulatorPower = modulator * modulator;
+    agcPower += (modulatorPower - agcPower)
+              * (modulatorPower > agcPower ? agcFastCoefficient
+                                           : agcSlowCoefficient);
+    const auto modulatorRms = std::sqrt(juce::jmax(0.0f, agcPower));
+    if (modulatorRms > 0.003f)
+    {
+        const auto desiredGain = juce::jlimit(0.2f, 6.0f,
+            0.10f / modulatorRms);
+        agcGain += (desiredGain - agcGain) * agcGainCoefficient;
+    }
+    const auto normalizedModulator = modulator * agcGain;
     // Mild pre-emphasis raises consonant detail before the analysis filter bank.
     // The amount is adjustable so the optimizer can render a true bypass reference.
-    const auto preEmphasized = (1.0f - preEmphasis) * modulator
+    const auto preEmphasized = (1.0f - preEmphasis) * normalizedModulator
                              - preEmphasis * previousPreEmphasisInput;
-    previousPreEmphasisInput = modulator;
+    previousPreEmphasisInput = normalizedModulator;
     const auto crossing = crossedZero ? 1.0f : 0.0f;
     zeroCrossingRate = voicingSmoothingCoefficient * zeroCrossingRate
                      + (1.0f - voicingSmoothingCoefficient) * crossing;
@@ -171,7 +203,8 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         const auto voiceBand = modulatorFilters[index].processSample(preEmphasized);
         const auto power = voiceBand * voiceBand;
         const auto coefficient = power > envelopePowers[index]
-            ? bandAttackCoefficients[index].load(std::memory_order_relaxed) : release;
+            ? bandAttackCoefficients[index].load(std::memory_order_relaxed)
+            : bandReleaseCoefficients[index].load(std::memory_order_relaxed);
         const auto transientLevel = std::abs(voiceBand);
         const auto transientCoefficient = transientLevel > transientEnvelopes[index]
             ? transientAttackCoefficient : transientReleaseCoefficient;
@@ -224,7 +257,7 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
             // Spectral flatness distinguishes broadband turbulent consonants
             // from voiced harmonics that happen to extend into the same range.
             // The small floor keeps the logarithm defined during silence.
-            upperLogPower += std::log(static_cast<double>(power) + 1.0e-12);
+            upperLogPower += std::log(static_cast<double>(power) + 1.0e-10);
             ++upperBandCount;
         }
     }
@@ -246,11 +279,13 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         (spectralFlatness - 0.12f) / 0.48f);
     const auto flatnessScore = flatnessPosition * flatnessPosition
                              * (3.0f - 2.0f * flatnessPosition);
-    // Three complementary cues are required: rapid zero crossings, a strong
-    // upper-frequency share, and a relatively flat upper-band spectrum. The
-    // geometric combination prevents any one cue (especially bright vowels)
-    // from opening the noise path on its own.
-    const auto unvoicedCandidate = std::cbrt(zcrScore * spectralScore * flatnessScore);
+    // Rapid zero crossings plus a strong upper-frequency share are the
+    // primary cues; spectral flatness only weights the result. The former
+    // geometric-mean-of-three required all cues at once, but real /s/ and
+    // /sh/ have peaked (low-flatness) spectra, so the noise path rarely
+    // opened for the consonants it exists for.
+    const auto unvoicedCandidate = juce::jlimit(0.0f, 1.0f,
+        std::sqrt(zcrScore * spectralScore) * (0.4f + 0.6f * flatnessScore));
     const auto unvoicedCoefficient = unvoicedCandidate > unvoicedAmount
         ? unvoicedAttackCoefficient : unvoicedReleaseCoefficient;
     unvoicedAmount = unvoicedCoefficient * unvoicedAmount
@@ -370,7 +405,7 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         // speech, only in the upper bands, and only while a carrier note is held.
         const auto highFrequencyWeight = juce::jlimit(0.0f, 1.0f,
             (centre - 900.0f) / 2600.0f);
-        const auto sibilance = 0.35f * sibilanceGain * unvoicedAmount
+        const auto sibilance = 0.50f * sibilanceGain * unvoicedAmount
                              * highFrequencyWeight * carrierPresence * noiseAmount;
         wetOutput += noiseBands[index] * noiseModulation * sibilance;
 
@@ -381,10 +416,28 @@ float VocoderEngine::processSample(float modulator, float externalCarrier, bool 
         // timing of the captured burst, and avoids the hiss heard with noiseBands.
         const auto plosiveFrequencyWeight = juce::jlimit(0.0f, 1.0f,
             (centre - 1200.0f) / 2200.0f);
+        // Scale the burst by measured speech level (a quiet /t/ previously
+        // injected the same raw carrier as a loud one) and add shaped
+        // noise, since a stop burst is noise, not carrier harmonics.
+        const auto burstScale = juce::jlimit(0.25f, 1.5f,
+            std::sqrt(totalSpeechPower) / 0.05f);
         const auto plosiveExcitation = 0.20f * plosiveGain * plosiveEnvelope
-                                     * plosiveFrequencyWeight * carrierPresence;
-        wetOutput += carrierBands[index] * plosiveExcitation;
+                                     * plosiveFrequencyWeight * carrierPresence
+                                     * burstScale;
+        wetOutput += carrierBands[index] * plosiveExcitation
+                   + noiseBands[index] * plosiveExcitation * 0.6f;
     }
+
+    // Sibilance bypass: the real high-frequency modulator, gated by the
+    // unvoiced detector and carrier presence. This restores /s/ spectrum
+    // and timing above the 8 kHz filterbank ceiling. Scaled by the same
+    // Sibilance/Unvoiced controls as the noise path so either can silence it.
+    const auto bypassSample = sibilanceBypassFilter2.processSample(
+        sibilanceBypassFilter1.processSample(normalizedModulator));
+    const auto bypassGate = juce::jlimit(0.0f, 1.0f,
+        (std::sqrt(totalSpeechPower) - 0.004f) / 0.02f);
+    wetOutput += bypassSample * 0.60f * sibilanceGain * noiseAmount
+               * unvoicedAmount * carrierPresence * bypassGate;
 
     // Keep headroom while avoiding an unnecessarily quiet wet signal.
     // Output gain applies to the dry portion too; previously dry bypassed
@@ -539,6 +592,17 @@ void VocoderEngine::updateEnvelopeTimes() noexcept
         const auto effectiveAttackSeconds = attackSeconds * scale;
         bandAttackCoefficients[band].store(
             std::exp(-2.0f / (effectiveAttackSeconds * static_cast<float>(currentSampleRate))),
+            std::memory_order_relaxed);
+        // Frequency-dependent release: upper bands release up to 2.5x
+        // faster so consonant offsets are not smeared into following
+        // vowels, while low vowel bands keep the user's release time.
+        const auto centre = bandCentres[band];
+        const auto releaseWeight = juce::jlimit(0.0f, 1.0f,
+            (centre - 1000.0f) / 2000.0f);
+        const auto effectiveReleaseSeconds = releaseSeconds
+            * (1.0f - 0.6f * releaseWeight);
+        bandReleaseCoefficients[band].store(
+            std::exp(-2.0f / (effectiveReleaseSeconds * static_cast<float>(currentSampleRate))),
             std::memory_order_relaxed);
     }
 }

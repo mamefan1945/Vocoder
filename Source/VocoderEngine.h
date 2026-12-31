@@ -46,6 +46,8 @@ private:
     std::array<Filter, maxBandCount> modulatorFilters;
     std::array<Filter, maxBandCount> carrierFilters;
     std::array<Filter, maxBandCount> sibilanceNoiseFilters;
+    Filter sibilanceBypassFilter1;
+    Filter sibilanceBypassFilter2;
     int activeConfiguration = -1;
     int activeBandCount = 40;
     std::atomic<int> requestedBandCount { 40 };
@@ -78,6 +80,14 @@ private:
     std::array<float, maxBandCount> bandCentres {};
     std::array<std::atomic<float>, maxBandCount> bandAttackScales {};
     std::array<std::atomic<float>, maxBandCount> bandAttackCoefficients {};
+    std::array<std::atomic<float>, maxBandCount> bandReleaseCoefficients {};
+    // Modulator AGC state: keeps analysis at a known operating point so
+    // gate/modulation calibration does not depend on mic level/distance.
+    float agcPower = 0.0f;
+    float agcGain = 1.0f;
+    float agcFastCoefficient = 0.0f;
+    float agcSlowCoefficient = 0.0f;
+    float agcGainCoefficient = 0.0f;
 
     double currentSampleRate = 44100.0;
     std::atomic<float> attackCoefficient { 0.0f };

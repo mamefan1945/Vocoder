@@ -43,10 +43,14 @@ void HarmonizerEngine::prepare(double sampleRate, int blockSize) noexcept
 {
     currentSampleRate = juce::jmax(8000.0, sampleRate);
     maximumBlockSize = juce::jmax(64, blockSize);
-    // The 1024-sample decimated YIN window spans 42.7 ms at 48 kHz.
-    // 55 ms retains room for the pitch-mark search and grain scheduling while
-    // removing 15 ms from the former fixed 70 ms alignment delay.
-    latencySamples = static_cast<int>(std::ceil(currentSampleRate * 0.055));
+    // Algorithmic latency is set by the grain scheduling deadline
+    // (period + 2*halfWindow), not by the 42.7 ms YIN window, which only
+    // reads history. TD/LP-PSOLA needs ~35 ms at typical vocal pitches;
+    // FD-PSOLA additionally waits for its 2048-sample frame half. 38/48 ms
+    // keeps margin for low voices while removing 17/7 ms from the former
+    // fixed 55 ms alignment delay.
+    latencySamples = static_cast<int>(std::ceil(currentSampleRate
+        * (getAlgorithm() == Algorithm::frequencyDomain ? 0.048 : 0.038)));
     for (auto& voice : voices)
         voice.prepare();
     prepared = true;
@@ -274,10 +278,15 @@ float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) cons
         double sum = 0.0;
         // Fixed integration window (standard YIN): integrating fewer terms
         // at longer lags biases the difference function toward subharmonics.
+        // Anchor the window to the END of the buffer so the estimate
+        // describes the most recent audio; anchoring at the start added
+        // ~17 ms of tracker lag and degraded vibrato tracking.
+        const auto windowStart = pitchWindowSize / 2 - lag;
         for (int i = 0; i < pitchWindowSize / 2; ++i)
         {
-            const auto delta = static_cast<double>(samples[static_cast<size_t>(i)])
-                             - samples[static_cast<size_t>(i + lag)];
+            const auto delta = static_cast<double>(
+                samples[static_cast<size_t>(windowStart + i)])
+                - samples[static_cast<size_t>(windowStart + i + lag)];
             sum += delta * delta;
         }
         cumulativeDifference += sum;
@@ -1020,7 +1029,7 @@ void HarmonizerEngine::analyzePitchBlock(const float* input, int numSamples) noe
     // scheduling grains from stale positions.
     timelineStale = true;
     const auto sampleRate = static_cast<float>(currentSampleRate);
-    const auto updateInterval = juce::jmax(1, static_cast<int>(currentSampleRate * 0.010));
+    const auto updateInterval = juce::jmax(1, static_cast<int>(currentSampleRate * 0.005));
     const auto trackingSensitivity = pitchSensitivity.load(std::memory_order_relaxed);
     const auto holdMilliseconds = pitchHoldMs.load(std::memory_order_relaxed);
     const auto recoverySeconds = pitchRecoveryMs.load(std::memory_order_relaxed) * 0.001f;
@@ -1087,6 +1096,8 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             voice.stop();
     if (algorithmChangePending.exchange(false, std::memory_order_relaxed))
     {
+        latencySamples = static_cast<int>(std::ceil(currentSampleRate
+            * (getAlgorithm() == Algorithm::frequencyDomain ? 0.048 : 0.038)));
         // Grains from the previous algorithm must not mix with the new
         // algorithm's grains in the same overlap rings.
         for (auto& voice : voices)
@@ -1146,7 +1157,7 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
     // Release voicing more gradually so one or two weak YIN frames do not
     // punch audible holes in sustained notes or harmony chords.
     const auto voicedRelease = 1.0f - std::exp(-1.0f / (0.025f * sampleRate));
-    const auto updateInterval = juce::jmax(1, static_cast<int>(currentSampleRate * 0.010));
+    const auto updateInterval = juce::jmax(1, static_cast<int>(currentSampleRate * 0.005));
     const auto formantSmoothing = 1.0f - std::exp(-1.0f / (0.025f * sampleRate));
     const auto grainBlendAttack = 1.0f - std::exp(-1.0f / (0.001f * sampleRate));
     const auto grainBlendRelease = 1.0f - std::exp(-1.0f / (0.006f * sampleRate));
@@ -1274,7 +1285,7 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
                 publishedPitchConfidence.store(0.0f, std::memory_order_relaxed);
         }
 
-        if (++formantUpdateCounter >= updateInterval)
+        if (++formantUpdateCounter >= updateInterval * 2)
         {
             formantUpdateCounter = 0;
             estimateFormantEnvelope();

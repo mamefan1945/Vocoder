@@ -30,7 +30,8 @@ The application is a standalone Windows x64 program. The DSP engines are separat
 - Selectable audio input/output devices and device buffer settings through JUCE's audio-device selector.
 - Pass-through, vocoder, and MIDI-controlled harmonizer modes.
 - Microphone input on input channel 1; optional external carrier on input channel 2.
-- 40-band vocoder analysis/synthesis filter banks.
+- Selectable 24/32/40/48/56-band (56 default) ERB-spaced vocoder analysis/synthesis filter banks, plus experimental LPC and FFT vocoder engines.
+- ASIO device support on Windows for low-latency audio interfaces (in addition to WASAPI).
 - Adjustable vocoder attack/release, frequency range, formant shift, and noise-gate threshold.
 - Internal polyphonic oscillator synthesizer: sine, saw, square, triangle, noise, rich PWM, choir-like, and an experimental Analog Stack carrier.
 - FluidSynth SoundFont playback, with an instrument list populated from the loaded SoundFont.
@@ -202,7 +203,7 @@ A vocoder does not normally shift the pitch of the voice. Instead, it measures t
 
 ### Current implementation
 
-The vocoder uses 40 logarithmically spaced analysis and synthesis bands spanning approximately 120 Hz to 8 kHz. The centre frequencies are distributed logarithmically rather than linearly, giving more resolution in the lower frequency range where speech formants and many important voice characteristics occur.
+The vocoder uses ERB-spaced analysis and synthesis bands (56 by default, selectable 24-56) spanning approximately 120 Hz to 8 kHz, giving more resolution in the lower frequency range where speech formants and many important voice characteristics occur. A slow modulator AGC keeps the analysis at a consistent operating point regardless of microphone level, and a gated high-frequency sibilance bypass carries the real fricative spectrum above the filterbank ceiling.
 
 For each audio sample:
 
@@ -264,7 +265,7 @@ Three additional runtime controls tune the vocal pitch tracker. **Pitch sensitiv
 
 A transient detector also monitors short-term energy rise and waveform slope. During detected attacks it temporarily stops scheduling periodic grains and crossfades toward the latency-aligned direct signal. This is intended to keep plosive consonants and sharp onsets from being stretched or smeared by the periodic grain train. The detector is deliberately short and adaptive; it is not a general-purpose transient shaper and may need tuning against real vocal recordings.
 
-The engine uses approximately 40 ms of lookahead to give the pitch-mark detector access to samples around the expected mark. This contributes to audible latency. The actual end-to-end latency also depends on the audio device, driver, and selected buffer size. The application status line reports the device-reported input-plus-output latency in milliseconds, alongside sample rate and buffer size. This is a driver-reported estimate, not a measured acoustic round trip; it can omit USB, mixer, wireless, and speaker DSP buffering. The vocoder itself has no intentional lookahead stage, while Harmonizer mode adds approximately 40 ms of algorithmic lookahead before device buffering.
+The engine uses approximately 38 ms of lookahead (48 ms for FD-PSOLA) to give the pitch-mark detector access to samples around the expected mark. This contributes to audible latency. The actual end-to-end latency also depends on the audio device, driver, and selected buffer size; an ASIO driver with a small buffer is strongly recommended for live use. The application status line reports the device-reported input-plus-output latency in milliseconds, alongside sample rate and buffer size. This is a driver-reported estimate, not a measured acoustic round trip; it can omit USB, mixer, wireless, and speaker DSP buffering. The vocoder itself has no intentional lookahead stage, while Harmonizer mode adds approximately 38-48 ms of algorithmic lookahead before device buffering.
 
 Unvoiced sounds do not have a stable fundamental period to transpose. The current implementation blends a delayed copy of the microphone input into the output when the pitch detector considers the signal unvoiced. That shared consonant path avoids duplicating the same S/SH/F noise once per harmony voice.
 
@@ -470,7 +471,7 @@ Check the licence terms of any user-supplied SoundFont or other asset before red
 
 - Windows x64 standalone is the current supported application target.
 - A VST3 target is a possible future direction, not a current build product.
-- The vocoder is a developing 40-band implementation; it is not intended to be a transparent or reference-grade speech processor.
+- The vocoder is a developing filterbank implementation; it is not intended to be a transparent or reference-grade speech processor.
 - Formant shifting is performed by shifting envelope-band lookup positions and is therefore approximate.
 - The harmonizer is a custom, experimental eight-voice TD-PSOLA engine with LPC-based formant preservation and transient-aware grain suppression. Its pitch tracking, LPC envelope quality, transient decisions, grain scheduling, polyphonic stability, and latency still need listening-based refinement.
 - No automated regression suite currently measures pitch accuracy, harmonic distortion, intelligibility, crackle/dropout rate, or subjective sound quality.

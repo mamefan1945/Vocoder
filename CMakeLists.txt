@@ -116,6 +116,11 @@ target_compile_definitions(PrismaVox PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_USE_MP3AUDIOFORMAT=1
+    # ASIO device support on Windows: the low-latency driver path for
+    # audio interfaces, instead of WASAPI shared-mode buffering. JUCE 8
+    # bundles the ASIO headers, so no Steinberg SDK download is needed;
+    # the resulting binary is subject to Steinberg's ASIO licence terms.
+    $<$<PLATFORM_ID:Windows>:JUCE_ASIO=1>
 )
 
 target_link_libraries(PrismaVox PRIVATE
