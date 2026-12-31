@@ -9,6 +9,14 @@ class HarmonizerEngine
 {
 public:
     enum class Algorithm : int { timeDomain = 0, lpc = 1, frequencyDomain = 2 };
+    // Harmony note source: played MIDI notes, diatonic auto-harmony in a
+    // manually chosen key/scale, or auto-harmony with detected key.
+    enum class HarmonySource : int { midi = 0, autoKeyManual = 1, autoKeyDetect = 2 };
+    enum class ScaleType : int
+    {
+        major = 0, naturalMinor = 1, dorian = 2, mixolydian = 3,
+        majorPentatonic = 4, minorPentatonic = 5, harmonicMinor = 6
+    };
     void setAlgorithm(Algorithm algorithm) noexcept
     {
         if (selectedAlgorithm.exchange(static_cast<int>(algorithm),
@@ -25,6 +33,31 @@ public:
     void setPitchHoldMs(float milliseconds) noexcept;
     void setPitchRecoveryMs(float milliseconds) noexcept;
     void setVoiceFormantBlend(int voiceIndex, float amount) noexcept;
+    void setHarmonySource(HarmonySource source) noexcept
+    {
+        harmonySource.store(static_cast<int>(source), std::memory_order_relaxed);
+    }
+    HarmonySource getHarmonySource() const noexcept
+    {
+        return static_cast<HarmonySource>(harmonySource.load(std::memory_order_relaxed));
+    }
+    void setKeyRoot(int pitchClass) noexcept
+    {
+        keyRoot.store(((pitchClass % 12) + 12) % 12, std::memory_order_relaxed);
+    }
+    void setScaleType(ScaleType scale) noexcept
+    {
+        scaleType.store(static_cast<int>(scale), std::memory_order_relaxed);
+    }
+    // Interval preset index; see intervalPresets in the .cpp.
+    void setIntervalPreset(int preset) noexcept
+    {
+        intervalPreset.store(juce::jlimit(0, 7, preset), std::memory_order_relaxed);
+    }
+    // Detected key for UI display; root -1 until detection is confident.
+    int getDetectedKeyRoot() const noexcept { return publishedKeyRoot.load(std::memory_order_relaxed); }
+    bool getDetectedKeyIsMinor() const noexcept { return publishedKeyMinor.load(std::memory_order_relaxed); }
+    float getDetectedKeyConfidence() const noexcept { return publishedKeyConfidence.load(std::memory_order_relaxed); }
     float getDetectedPitchHz() const noexcept { return publishedPitchHz.load(std::memory_order_relaxed); }
     float getPitchConfidence() const noexcept { return publishedPitchConfidence.load(std::memory_order_relaxed); }
     float getGrainCoverage() const noexcept { return publishedGrainCoverage.load(std::memory_order_relaxed); }
@@ -62,6 +95,10 @@ private:
         std::vector<float> overlap;
         std::vector<float> weights;
         int note = -1;
+        // Fractional target pitch (MIDI units, includes the singer's
+        // intonation offset) for auto-harmony voices; -1 for MIDI voices.
+        double targetMidi = -1.0;
+        bool autoVoice = false;
         int sourceNote = -1;
         int midiChannel = 1;
         float velocity = 0.0f;
@@ -150,6 +187,24 @@ private:
     std::atomic<float> publishedFdReconstructedRms { 0.0f };
     std::atomic<float> publishedFdVoicedRms { 0.0f };
     std::atomic<float> publishedFdHarmonyRms { 0.0f };
+    std::atomic<int> harmonySource { static_cast<int>(HarmonySource::midi) };
+    std::atomic<int> keyRoot { 0 };
+    std::atomic<int> scaleType { static_cast<int>(ScaleType::major) };
+    std::atomic<int> intervalPreset { 2 };
+    std::atomic<int> publishedKeyRoot { -1 };
+    std::atomic<bool> publishedKeyMinor { false };
+    std::atomic<float> publishedKeyConfidence { 0.0f };
+    // Auto-harmony / key-detection state (audio thread only).
+    std::array<float, 12> chroma {};
+    int detectedKeyRoot = -1;
+    bool detectedKeyMinor = false;
+    int keyCandidateRoot = -1;
+    bool keyCandidateMinor = false;
+    int keyCandidateCount = 0;
+    int autoHarmonyNote = -1;
+    int autoHarmonyCandidate = -1;
+    int autoHarmonyCandidateCount = 0;
+    bool autoVoicesActive = false;
 
     float estimatePitch(float sensitivity, float& confidence) const noexcept;
     void resetMarkTrain() noexcept;
@@ -162,4 +217,7 @@ private:
                        double sourcePeriod, double targetPeriod,
                        int64_t synthesisCentre) noexcept;
     void handleMidiMessage(const juce::MidiMessage& message, int octaveShift) noexcept;
+    double voiceTargetHz(const PitchVoice& voice) const noexcept;
+    void updateAutoHarmony(float confidence, int pitchHoldUpdates) noexcept;
+    void stopAutoVoices() noexcept;
 };

@@ -429,6 +429,85 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     };
     addAndMakeVisible(harmonizerAlgorithm);
 
+    harmonySourceLabel.setText("Harmony", juce::dontSendNotification);
+    addAndMakeVisible(harmonySourceLabel);
+    harmonySource.addItem("MIDI keyboard", 1);
+    harmonySource.addItem("Auto key (manual)", 2);
+    harmonySource.addItem("Auto key (detect)", 3);
+    harmonySource.setSelectedId(1);
+    harmonySource.setTooltip("Where harmony notes come from: notes you play, diatonic auto-harmony in a chosen key/scale, or auto-harmony with the key detected from your singing.");
+    harmonySource.onChange = [this]
+    {
+        const auto selected = harmonySource.getSelectedId();
+        harmonizer.setHarmonySource(selected == 2
+            ? HarmonizerEngine::HarmonySource::autoKeyManual
+            : (selected == 3 ? HarmonizerEngine::HarmonySource::autoKeyDetect
+                             : HarmonizerEngine::HarmonySource::midi));
+        if (selected != 1)
+            harmonizer.requestAllNotesOff();
+        statusLabel.setText(selected == 1
+            ? "Harmonizer: play harmony notes on the keyboard"
+            : (selected == 2 ? "Harmonizer: auto-harmony in the selected key"
+                             : "Harmonizer: detecting key from your voice"),
+            juce::dontSendNotification);
+        updateModeControls();
+    };
+    addAndMakeVisible(harmonySource);
+
+    harmonyKeyLabel.setText("Key", juce::dontSendNotification);
+    addAndMakeVisible(harmonyKeyLabel);
+    const char* keyNames[] = { "C", "C#", "D", "D#", "E", "F",
+                               "F#", "G", "G#", "A", "A#", "B" };
+    for (int key = 0; key < 12; ++key)
+        harmonyKey.addItem(keyNames[key], key + 1);
+    harmonyKey.setSelectedId(1);
+    harmonyKey.setTooltip("Key root for manual auto-harmony. In detect mode this is the fallback until a key is detected.");
+    harmonyKey.onChange = [this]
+    {
+        harmonizer.setKeyRoot(harmonyKey.getSelectedId() - 1);
+    };
+    addAndMakeVisible(harmonyKey);
+
+    harmonyScaleLabel.setText("Scale", juce::dontSendNotification);
+    addAndMakeVisible(harmonyScaleLabel);
+    harmonyScale.addItem("Major", 1);
+    harmonyScale.addItem("Natural minor", 2);
+    harmonyScale.addItem("Dorian", 3);
+    harmonyScale.addItem("Mixolydian", 4);
+    harmonyScale.addItem("Major pentatonic", 5);
+    harmonyScale.addItem("Minor pentatonic", 6);
+    harmonyScale.addItem("Harmonic minor", 7);
+    harmonyScale.setSelectedId(1);
+    harmonyScale.setTooltip("Scale the harmony follows. Intervals are scale steps, so a third above is major or minor as the key requires.");
+    harmonyScale.onChange = [this]
+    {
+        harmonizer.setScaleType(static_cast<HarmonizerEngine::ScaleType>(
+            harmonyScale.getSelectedId() - 1));
+    };
+    addAndMakeVisible(harmonyScale);
+
+    harmonyIntervalsLabel.setText("Intervals", juce::dontSendNotification);
+    addAndMakeVisible(harmonyIntervalsLabel);
+    harmonyIntervals.addItem("3rd above", 1);
+    harmonyIntervals.addItem("5th above", 2);
+    harmonyIntervals.addItem("3rd + 5th above", 3);
+    harmonyIntervals.addItem("3rd below", 4);
+    harmonyIntervals.addItem("3rd below + 5th above", 5);
+    harmonyIntervals.addItem("Octave above", 6);
+    harmonyIntervals.addItem("Octave below", 7);
+    harmonyIntervals.addItem("Full (3/5/8 + 3 below)", 8);
+    harmonyIntervals.setSelectedId(3);
+    harmonyIntervals.setTooltip("Diatonic harmony voices generated from the note you sing.");
+    harmonyIntervals.onChange = [this]
+    {
+        harmonizer.setIntervalPreset(harmonyIntervals.getSelectedId() - 1);
+    };
+    addAndMakeVisible(harmonyIntervals);
+
+    detectedKeyLabel.setText("", juce::dontSendNotification);
+    detectedKeyLabel.setTooltip("Key detected from your singing (detect mode).");
+    addAndMakeVisible(detectedKeyLabel);
+
     outputLevelLabel.setText("Output level", juce::dontSendNotification);
     addAndMakeVisible(outputLevelLabel);
     outputLevel.setRange(0.0, 2.0, 0.01);
@@ -483,7 +562,7 @@ MainComponent::MainComponent(std::function<void()> onStartupComplete)
     // the selected-engine-only audio path keeps the additional work bounded.
     filterBandCount.setSelectedId(5, juce::dontSendNotification);
     vocoder.setBandCount(56);
-    filterBandCount.setTooltip("Number of logarithmically spaced analysis and synthesis bands. 56 provides the most detailed speech envelope.");
+    filterBandCount.setTooltip("Number of ERB-spaced analysis and synthesis bands. 56 provides the most detailed speech envelope.");
     filterBandCount.onChange = [this]
     {
         const int counts[] { 24, 32, 40, 48, 56 };
@@ -915,6 +994,34 @@ void MainComponent::updateModeControls()
     show(octave, hasKeyboard);
     show(harmonizerAlgorithmLabel, harmonizerMode);
     show(harmonizerAlgorithm, harmonizerMode);
+    const auto autoHarmony = harmonizerMode && harmonySource.getSelectedId() != 1;
+    const auto detectHarmony = harmonizerMode && harmonySource.getSelectedId() == 3;
+    show(harmonySourceLabel, harmonizerMode);
+    show(harmonySource, harmonizerMode);
+    show(harmonyKeyLabel, harmonizerMode);
+    show(harmonyKey, harmonizerMode);
+    show(harmonyScaleLabel, harmonizerMode);
+    show(harmonyScale, harmonizerMode);
+    show(harmonyIntervalsLabel, harmonizerMode);
+    show(harmonyIntervals, harmonizerMode);
+    show(detectedKeyLabel, detectHarmony);
+    // Key/scale/intervals only drive auto-harmony; in detect mode the
+    // detected key overrides them once confident, so they stay enabled
+    // as the fallback but are disabled for plain MIDI harmony.
+    harmonyKey.setEnabled(autoHarmony);
+    harmonyScale.setEnabled(autoHarmony);
+    harmonyIntervals.setEnabled(autoHarmony);
+    harmonyKeyLabel.setEnabled(autoHarmony);
+    harmonyScaleLabel.setEnabled(autoHarmony);
+    harmonyIntervalsLabel.setEnabled(autoHarmony);
+    // Harmony-MIDI playback and the on-screen keyboard feed the MIDI
+    // harmony path; disable them in auto modes so the UI does not offer
+    // controls the engine is ignoring.
+    loadHarmonyMidiButton.setEnabled(!autoHarmony);
+    playHarmonyMidiButton.setEnabled(!autoHarmony
+        && std::atomic_load(&harmonyMidiEvents) != nullptr);
+    stopHarmonyMidiButton.setEnabled(!autoHarmony);
+    keyboardComponent.setEnabled(!autoHarmony);
     show(keyboardComponent, hasKeyboard);
     show(attackLabel, vocoderMode);
     show(attackTime, vocoderMode);
@@ -1778,6 +1885,21 @@ void MainComponent::resized()
         row.removeFromLeft(14);
         harmonizerAlgorithmLabel.setBounds(row.removeFromLeft(76));
         harmonizerAlgorithm.setBounds(row.removeFromLeft(220));
+        row.removeFromLeft(14);
+        harmonySourceLabel.setBounds(row.removeFromLeft(62));
+        harmonySource.setBounds(row.removeFromLeft(180));
+        area.removeFromTop(v(6));
+        row = area.removeFromTop(v(32));
+        harmonyKeyLabel.setBounds(row.removeFromLeft(55));
+        harmonyKey.setBounds(row.removeFromLeft(90));
+        row.removeFromLeft(14);
+        harmonyScaleLabel.setBounds(row.removeFromLeft(76));
+        harmonyScale.setBounds(row.removeFromLeft(220));
+        row.removeFromLeft(14);
+        harmonyIntervalsLabel.setBounds(row.removeFromLeft(62));
+        harmonyIntervals.setBounds(row.removeFromLeft(180));
+        row.removeFromLeft(14);
+        detectedKeyLabel.setBounds(row);
     }
     const auto routingBottom = area.getY();
     routingPanel.setBounds(panelLeft, routingTop - v(5), panelWidth,
@@ -1786,11 +1908,12 @@ void MainComponent::resized()
     area.removeFromTop(v(8));
     const auto processingTop = area.getY();
     area.removeFromTop(v(24)); // keep the panel heading clear of the first control row
-    row = area.removeFromTop(v(vocoderMode ? 206 : (harmonizerMode ? 270 : 104)));
+    row = area.removeFromTop(v(vocoderMode ? 206 : (harmonizerMode ? 215 : 104)));
     const auto placeVerticalFader = [](juce::Rectangle<int> cell,
                                        juce::Label& label, juce::Slider& slider)
     {
         label.setFont(juce::Font(juce::FontOptions(11.5f)));
+        label.setJustificationType(juce::Justification::centred);
         label.setBounds(cell.removeFromTop(20));
         auto faderArea = cell.reduced(5, 0);
         slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 74, 20);
@@ -1830,18 +1953,22 @@ void MainComponent::resized()
         placeVerticalFader(row.removeFromLeft(cellWidth), pitchHoldLabel, pitchHoldSlider);
         placeVerticalFader(row, pitchRecoveryLabel, pitchRecoverySlider);
         area.removeFromTop(v(5));
-        row = area.removeFromTop(v(68));
+        row = area.removeFromTop(v(104));
         const auto voiceCellWidth = row.getWidth() / 8;
         for (int voice = 0; voice < 8; ++voice)
         {
             auto cell = row.removeFromLeft(voiceCellWidth);
             auto& label = harmonizerVoiceFormantLabels[static_cast<size_t>(voice)];
             auto& slider = harmonizerVoiceFormantSliders[static_cast<size_t>(voice)];
+            // Vertical mini-faders matching the main harmonizer faders,
+            // instead of cramped horizontal sliders with side text boxes.
             label.setFont(juce::Font(juce::FontOptions(10.5f)));
+            label.setJustificationType(juce::Justification::centred);
             label.setBounds(cell.removeFromTop(v(17)));
-            slider.setSliderStyle(juce::Slider::LinearHorizontal);
-            slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 42, 17);
-            slider.setBounds(cell.reduced(3, 0));
+            slider.setSliderStyle(juce::Slider::LinearVertical);
+            slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 52, 17);
+            const auto faderWidth = juce::jmin(64, juce::jmax(1, cell.getWidth() - 12));
+            slider.setBounds(cell.withSizeKeepingCentre(faderWidth, cell.getHeight()));
         }
     }
 
@@ -1994,6 +2121,10 @@ void MainComponent::savePreset()
             data->setProperty("pitchHold", pitchHoldSlider.getValue());
             data->setProperty("pitchRecovery", pitchRecoverySlider.getValue());
             data->setProperty("harmonizerAlgorithm", harmonizerAlgorithm.getSelectedId());
+            data->setProperty("harmonySource", harmonySource.getSelectedId());
+            data->setProperty("harmonyKey", harmonyKey.getSelectedId());
+            data->setProperty("harmonyScale", harmonyScale.getSelectedId());
+            data->setProperty("harmonyIntervals", harmonyIntervals.getSelectedId());
             for (int voice = 0; voice < 8; ++voice)
                 data->setProperty("voiceFormant" + juce::String(voice + 1),
                     harmonizerVoiceFormantSliders[static_cast<size_t>(voice)].getValue());
@@ -2090,6 +2221,18 @@ void MainComponent::applyPreset(const juce::var& preset)
     setSlider(pitchRecoverySlider, "pitchRecovery");
     harmonizerAlgorithm.setSelectedId(juce::jlimit(1, 3,
         static_cast<int>(preset.getProperty("harmonizerAlgorithm", harmonizerAlgorithm.getSelectedId()))),
+        juce::sendNotificationSync);
+    harmonySource.setSelectedId(juce::jlimit(1, 3,
+        static_cast<int>(preset.getProperty("harmonySource", harmonySource.getSelectedId()))),
+        juce::sendNotificationSync);
+    harmonyKey.setSelectedId(juce::jlimit(1, 12,
+        static_cast<int>(preset.getProperty("harmonyKey", harmonyKey.getSelectedId()))),
+        juce::sendNotificationSync);
+    harmonyScale.setSelectedId(juce::jlimit(1, 7,
+        static_cast<int>(preset.getProperty("harmonyScale", harmonyScale.getSelectedId()))),
+        juce::sendNotificationSync);
+    harmonyIntervals.setSelectedId(juce::jlimit(1, 8,
+        static_cast<int>(preset.getProperty("harmonyIntervals", harmonyIntervals.getSelectedId()))),
         juce::sendNotificationSync);
     for (int voice = 0; voice < 8; ++voice)
     {
@@ -2188,8 +2331,11 @@ void MainComponent::sliderValueChanged(juce::Slider* slider)
 void MainComponent::timerCallback()
 {
     const auto midiPlaying = harmonyMidiPlaying.load(std::memory_order_relaxed);
-    playHarmonyMidiButton.setEnabled(!midiPlaying && std::atomic_load(&harmonyMidiEvents) != nullptr);
-    stopHarmonyMidiButton.setEnabled(midiPlaying);
+    const auto autoHarmonyUi = processingMode.getSelectedId() == 3
+                            && harmonySource.getSelectedId() != 1;
+    playHarmonyMidiButton.setEnabled(!autoHarmonyUi && !midiPlaying
+        && std::atomic_load(&harmonyMidiEvents) != nullptr);
+    stopHarmonyMidiButton.setEnabled(!autoHarmonyUi && midiPlaying);
 
     if (speechTestRunning && useVocalMidiTest && vocalMidiSequence.getNumEvents() > 0)
     {
@@ -2254,6 +2400,19 @@ void MainComponent::timerCallback()
                 juce::dontSendNotification);
 
         keyboardComponent.setDetectedPitch(midiNote, confidence);
+        if (currentMode == 3 && harmonySource.getSelectedId() == 3)
+        {
+            const auto keyRoot = harmonizer.getDetectedKeyRoot();
+            const char* keyNames[] = { "C", "C#", "D", "D#", "E", "F",
+                                       "F#", "G", "G#", "A", "A#", "B" };
+            detectedKeyLabel.setText(keyRoot >= 0
+                ? "Detected: " + juce::String(keyNames[keyRoot])
+                      + (harmonizer.getDetectedKeyIsMinor() ? " minor" : " major")
+                      + " (" + juce::String(
+                            harmonizer.getDetectedKeyConfidence() * 100.0f, 0) + "%)"
+                : "Detected: listening...",
+                juce::dontSendNotification);
+        }
         if (currentMode == 2 && pitchFollowToggle.getToggleState())
         {
             if (midiNote >= 0 && confidence >= 0.62f)

@@ -1396,6 +1396,91 @@ bool testSignalsmithStretchPolyphony()
 
 }
 
+bool testAutoKeyHarmony()
+{
+    // Sing A3 (220 Hz) in C major with 3rd+5th preset: harmony should be
+    // C4 (261.63 Hz) and E4 (329.63 Hz), generated with no MIDI notes.
+    auto engine = std::make_unique<HarmonizerEngine>();
+    engine->setAlgorithm(HarmonizerEngine::Algorithm::lpc);
+    engine->prepare(sampleRate, blockSize);
+    engine->setHarmonySource(HarmonizerEngine::HarmonySource::autoKeyManual);
+    engine->setKeyRoot(0); // C
+    engine->setScaleType(HarmonizerEngine::ScaleType::major);
+    engine->setIntervalPreset(2); // 3rd + 5th above
+    constexpr size_t total = static_cast<size_t>(sampleRate * 1.5);
+    std::vector<float> rendered(total, 0.0f);
+    std::array<float, blockSize> input {};
+    std::array<float, blockSize> output {};
+    juce::MidiBuffer midi;
+    size_t position = 0;
+    while (position < total)
+    {
+        const auto count = static_cast<int>(std::min(
+            static_cast<size_t>(blockSize), total - position));
+        for (int i = 0; i < count; ++i)
+        {
+            const auto t = static_cast<double>(position + static_cast<size_t>(i)) / sampleRate;
+            input[static_cast<size_t>(i)] =
+                0.55f * static_cast<float>(std::sin(2.0 * pi * 220.0 * t))
+              + 0.22f * static_cast<float>(std::sin(2.0 * pi * 440.0 * t))
+              + 0.10f * static_cast<float>(std::sin(2.0 * pi * 660.0 * t));
+        }
+        engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
+        std::copy_n(output.data(), count, rendered.data() + position);
+        position += static_cast<size_t>(count);
+    }
+    const auto first = static_cast<size_t>(sampleRate * 0.40);
+    const auto count = static_cast<size_t>(sampleRate * 0.80);
+    const auto third = magnitudeAt(rendered, first, count, 261.626);
+    const auto fifth = magnitudeAt(rendered, first, count, 329.628);
+    const auto wrongThird = magnitudeAt(rendered, first, count, 277.183); // C#4
+    std::cout << "Auto-key harmony (A3 in C major): C4=" << third
+              << ", E4=" << fifth << ", C#4=" << wrongThird << '\n';
+    return third > 0.5 && fifth > 0.5 && third > wrongThird * 2.0;
+}
+
+bool testAutoKeyDetection()
+{
+    // Sing a C-major scale; detection should settle on C major.
+    auto engine = std::make_unique<HarmonizerEngine>();
+    engine->setAlgorithm(HarmonizerEngine::Algorithm::lpc);
+    engine->prepare(sampleRate, blockSize);
+    engine->setHarmonySource(HarmonizerEngine::HarmonySource::autoKeyDetect);
+    engine->setIntervalPreset(0);
+    constexpr std::array<double, 8> scaleHz {
+        261.626, 293.665, 329.628, 349.228, 391.995, 440.0, 493.883, 523.251 };
+    constexpr double secondsPerNote = 0.40;
+    const auto total = static_cast<size_t>(sampleRate * secondsPerNote * scaleHz.size());
+    std::array<float, blockSize> input {};
+    std::array<float, blockSize> output {};
+    juce::MidiBuffer midi;
+    size_t position = 0;
+    double phase = 0.0;
+    while (position < total)
+    {
+        const auto count = static_cast<int>(std::min(
+            static_cast<size_t>(blockSize), total - position));
+        const auto noteIndex = std::min(scaleHz.size() - 1,
+            static_cast<size_t>(position / (sampleRate * secondsPerNote)));
+        const auto frequency = scaleHz[noteIndex];
+        for (int i = 0; i < count; ++i)
+        {
+            input[static_cast<size_t>(i)] = static_cast<float>(
+                0.55 * std::sin(phase) + 0.22 * std::sin(2.0 * phase)
+                + 0.10 * std::sin(3.0 * phase));
+            phase += 2.0 * pi * frequency / sampleRate;
+        }
+        engine->processBlock(input.data(), output.data(), count, midi, 1.0f, 1.0f, 0);
+        position += static_cast<size_t>(count);
+    }
+    const auto root = engine->getDetectedKeyRoot();
+    const auto minor = engine->getDetectedKeyIsMinor();
+    const auto confidence = engine->getDetectedKeyConfidence();
+    std::cout << "Auto key detection (C major scale): root=" << root
+              << ", minor=" << minor << ", confidence=" << confidence << '\n';
+    return root == 0 && !minor;
+}
+
 int main()
 {
     bool passed = true;
@@ -1432,6 +1517,8 @@ int main()
     passed &= testSilenceProducesSilence();
     passed &= testNoMidiProducesNoWetOutput();
     passed &= testNoMidiDryBlendPassesDry();
+    passed &= testAutoKeyHarmony();
+    passed &= testAutoKeyDetection();
     std::cout << (passed ? "All harmonizer DSP tests passed.\n"
                          : "One or more harmonizer DSP tests failed.\n");
     return passed ? 0 : 1;

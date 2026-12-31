@@ -199,6 +199,15 @@ private:
     juce::ComboBox octave;
     juce::ComboBox harmonizerAlgorithm;
     juce::Label harmonizerAlgorithmLabel;
+    juce::ComboBox harmonySource;
+    juce::Label harmonySourceLabel;
+    juce::ComboBox harmonyKey;
+    juce::Label harmonyKeyLabel;
+    juce::ComboBox harmonyScale;
+    juce::Label harmonyScaleLabel;
+    juce::ComboBox harmonyIntervals;
+    juce::Label harmonyIntervalsLabel;
+    juce::Label detectedKeyLabel;
     juce::ComboBox soundFontInstrument;
     juce::Label soundFontInstrumentLabel;
     juce::TextButton loadSoundFontButton { "Load SF2..." };

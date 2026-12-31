@@ -4,7 +4,7 @@ A real-time Windows voice-effects application built with C++17, JUCE 8.0.10, and
 
 - **Pass-through** — monitor the microphone/input directly.
 - **Vocoder** — use the voice as a modulator to shape a musical carrier.
-- **Harmonizer** — use the voice as the pitch source and MIDI notes as target harmony pitches.
+- **Harmonizer** — use the voice as the pitch source and MIDI notes as target harmony pitches, or diatonic auto-harmony in a chosen key/scale (major, minor, dorian, mixolydian, pentatonics, harmonic minor) with interval presets, optionally with the key detected from your singing.
 
 The application is a standalone Windows x64 program. The DSP engines are separated from most of the UI/audio-device code, with a view to possible future reuse in a plug-in. A VST3 plug-in is **not currently provided**.
 

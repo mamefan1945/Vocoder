@@ -10,6 +10,51 @@ namespace
     constexpr float maximumPitchHz = 700.0f;
     constexpr float minimumCorrelation = 0.58f;
     constexpr float envelopeFloor = 0.001f;
+
+    // Scale pitch-class sets (semitones from root), indexed by ScaleType.
+    struct ScaleDefinition { std::array<int, 7> degrees; int size; };
+    constexpr std::array<ScaleDefinition, 7> scaleDefinitions {{
+        {{ { 0, 2, 4, 5, 7, 9, 11 }, 7 }},  // major
+        {{ { 0, 2, 3, 5, 7, 8, 10 }, 7 }},  // natural minor
+        {{ { 0, 2, 3, 5, 7, 9, 10 }, 7 }},  // dorian
+        {{ { 0, 2, 4, 5, 7, 9, 11 }, 7 }},  // mixolydian (see below)
+        {{ { 0, 2, 4, 7, 9, 0, 0 }, 5 }},   // major pentatonic
+        {{ { 0, 3, 5, 7, 10, 0, 0 }, 5 }},  // minor pentatonic
+        {{ { 0, 2, 3, 5, 7, 8, 11 }, 7 }}   // harmonic minor
+    }};
+    // Mixolydian differs from major only in the flattened seventh; patch
+    // it via a lookup helper instead of a second table entry above.
+    constexpr std::array<int, 7> mixolydianDegrees { 0, 2, 4, 5, 7, 9, 10 };
+
+    // Harmony interval presets in scale steps (2 = a third, 4 = a fifth,
+    // 7 = an octave in a seven-note scale; pentatonic scales wrap by
+    // their own size, so steps stay diatonic there too).
+    struct IntervalPreset { std::array<int, 4> steps; int count; };
+    constexpr std::array<IntervalPreset, 8> intervalPresets {{
+        {{ { 2, 0, 0, 0 }, 1 }},    // 3rd above
+        {{ { 4, 0, 0, 0 }, 1 }},    // 5th above
+        {{ { 2, 4, 0, 0 }, 2 }},    // 3rd + 5th above
+        {{ { -2, 0, 0, 0 }, 1 }},   // 3rd below
+        {{ { -2, 4, 0, 0 }, 2 }},   // 3rd below + 5th above
+        {{ { 7, 0, 0, 0 }, 1 }},    // octave above
+        {{ { -7, 0, 0, 0 }, 1 }},   // octave below
+        {{ { 2, 4, 7, -2 }, 4 }}    // full: 3rd/5th/octave above + 3rd below
+    }};
+
+    // Krumhansl-Schmuckler key profiles for auto key detection.
+    constexpr std::array<float, 12> majorProfile {
+        6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f,
+        2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
+    constexpr std::array<float, 12> minorProfile {
+        6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f,
+        2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f };
+
+    int floorDiv(int value, int divisor) noexcept
+    {
+        const auto quotient = value / divisor;
+        return (value % divisor != 0 && ((value < 0) != (divisor < 0)))
+            ? quotient - 1 : quotient;
+    }
 }
 
 void HarmonizerEngine::PitchVoice::prepare()
@@ -22,6 +67,8 @@ void HarmonizerEngine::PitchVoice::start(int midiNote, int originalMidiNote,
                                            int channel, float noteVelocity) noexcept
 {
     note = midiNote;
+    targetMidi = -1.0;
+    autoVoice = false;
     sourceNote = originalMidiNote;
     midiChannel = juce::jlimit(1, 16, channel);
     velocity = noteVelocity;
@@ -148,6 +195,8 @@ void HarmonizerEngine::reset() noexcept
         std::fill(voice.overlap.begin(), voice.overlap.end(), 0.0f);
         std::fill(voice.weights.begin(), voice.weights.end(), 0.0f);
         voice.note = -1;
+        voice.targetMidi = -1.0;
+        voice.autoVoice = false;
         voice.sourceNote = -1;
         voice.midiChannel = 1;
         voice.velocity = 0.0f;
@@ -209,6 +258,249 @@ void HarmonizerEngine::reset() noexcept
     publishedFdAnalysisRms.store(0.0f, std::memory_order_relaxed);
     publishedFdInverseRms.store(0.0f, std::memory_order_relaxed);
     publishedFdExtractedRms.store(0.0f, std::memory_order_relaxed);
+    chroma.fill(0.0f);
+    detectedKeyRoot = -1;
+    detectedKeyMinor = false;
+    keyCandidateRoot = -1;
+    keyCandidateCount = 0;
+    autoHarmonyNote = -1;
+    autoHarmonyCandidate = -1;
+    autoHarmonyCandidateCount = 0;
+    autoVoicesActive = false;
+    publishedKeyRoot.store(-1, std::memory_order_relaxed);
+    publishedKeyConfidence.store(0.0f, std::memory_order_relaxed);
+}
+
+double HarmonizerEngine::voiceTargetHz(const PitchVoice& voice) const noexcept
+{
+    const auto bend = voice.autoVoice ? 0.0f
+        : pitchBendSemitones[static_cast<size_t>(
+              juce::jlimit(1, 16, voice.midiChannel) - 1)];
+    const auto midi = voice.autoVoice && voice.targetMidi > 0.0
+        ? voice.targetMidi : static_cast<double>(voice.note);
+    return 440.0 * std::pow(2.0, (midi - 69.0 + bend) / 12.0);
+}
+
+void HarmonizerEngine::stopAutoVoices() noexcept
+{
+    for (auto& voice : voices)
+        if (voice.autoVoice && voice.note >= 0 && !voice.releasing)
+            voice.stop();
+    autoVoicesActive = false;
+    autoHarmonyNote = -1;
+    autoHarmonyCandidate = -1;
+    autoHarmonyCandidateCount = 0;
+}
+
+void HarmonizerEngine::updateAutoHarmony(float confidence,
+                                         int pitchHoldUpdates) noexcept
+{
+    const auto source = getHarmonySource();
+    const auto pitchValid = detectedPitchHz >= minimumPitchHz
+                         && detectedPitchHz <= maximumPitchHz;
+
+    // --- Auto key detection: decaying pitch-class histogram correlated
+    // against Krumhansl-Schmuckler major/minor profiles. Runs whenever
+    // detection is selected, even before harmony voices start, so the
+    // key estimate is warm when singing begins.
+    if (source == HarmonySource::autoKeyDetect)
+    {
+        // ~10 s memory: long enough to identify a key, short enough to
+        // follow a modulation within a phrase or two.
+        const auto decay = 0.9995f;
+        for (auto& bin : chroma)
+            bin *= decay;
+        if (pitchValid && confidence > 0.5f)
+        {
+            const auto midi = 69.0f + 12.0f * std::log2(detectedPitchHz / 440.0f);
+            const auto pitchClass = ((static_cast<int>(std::lround(midi)) % 12) + 12) % 12;
+            chroma[static_cast<size_t>(pitchClass)] += confidence;
+        }
+
+        float chromaTotal = 0.0f;
+        for (const auto bin : chroma)
+            chromaTotal += bin;
+        if (chromaTotal > 20.0f)
+        {
+            float bestScore = -1.0e9f;
+            float secondScore = -1.0e9f;
+            int bestRoot = -1;
+            bool bestMinor = false;
+            for (int root = 0; root < 12; ++root)
+            {
+                for (int minor = 0; minor < 2; ++minor)
+                {
+                    const auto& profile = minor ? minorProfile : majorProfile;
+                    float score = 0.0f;
+                    for (int pc = 0; pc < 12; ++pc)
+                        score += chroma[static_cast<size_t>((root + pc) % 12)]
+                               * profile[static_cast<size_t>(pc)];
+                    score /= chromaTotal;
+                    if (score > bestScore)
+                    {
+                        secondScore = bestScore;
+                        bestScore = score;
+                        bestRoot = root;
+                        bestMinor = minor != 0;
+                    }
+                    else if (score > secondScore)
+                        secondScore = score;
+                }
+            }
+            // Margin over the runner-up, scaled to a 0..1 confidence.
+            const auto margin = juce::jlimit(0.0f, 1.0f,
+                (bestScore - secondScore) * 2.5f);
+            publishedKeyConfidence.store(margin, std::memory_order_relaxed);
+            // Hysteresis: a new key must win for ~1 s of updates before
+            // it replaces the current one, so one chromatic phrase does
+            // not flip the harmony key mid-line.
+            if (bestRoot == keyCandidateRoot && bestMinor == keyCandidateMinor)
+                ++keyCandidateCount;
+            else
+            {
+                keyCandidateRoot = bestRoot;
+                keyCandidateMinor = bestMinor;
+                keyCandidateCount = 1;
+            }
+            if (keyCandidateCount >= 200
+                && (bestRoot != detectedKeyRoot || bestMinor != detectedKeyMinor))
+            {
+                detectedKeyRoot = bestRoot;
+                detectedKeyMinor = bestMinor;
+                publishedKeyRoot.store(detectedKeyRoot, std::memory_order_relaxed);
+                publishedKeyMinor.store(detectedKeyMinor, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    if (source == HarmonySource::midi)
+    {
+        if (autoVoicesActive)
+            stopAutoVoices();
+        return;
+    }
+
+    if (!pitchValid || pitchMissCount > pitchHoldUpdates + 40)
+    {
+        // Voice stopped (beyond the pitch-hold grace): release harmony.
+        if (autoVoicesActive && !pitchValid)
+            stopAutoVoices();
+        return;
+    }
+
+    // Effective key/scale: detected key when available in detect mode,
+    // otherwise the manually chosen key/scale as the fallback.
+    int root = keyRoot.load(std::memory_order_relaxed);
+    int scaleIndex = juce::jlimit(0, 6, scaleType.load(std::memory_order_relaxed));
+    if (source == HarmonySource::autoKeyDetect && detectedKeyRoot >= 0)
+    {
+        root = detectedKeyRoot;
+        scaleIndex = detectedKeyMinor ? 1 : 0;
+    }
+    const auto& scale = scaleDefinitions[static_cast<size_t>(scaleIndex)];
+    const auto degreeAt = [&scale, scaleIndex](int degree) noexcept
+    {
+        return scaleIndex == 3 ? mixolydianDegrees[static_cast<size_t>(degree)]
+                               : scale.degrees[static_cast<size_t>(degree)];
+    };
+
+    // Snap the sung pitch to the nearest scale tone.
+    const auto sourceMidi = 69.0 + 12.0 * std::log2(
+        static_cast<double>(detectedPitchHz) / 440.0);
+    const auto nearestNote = static_cast<int>(std::lround(sourceMidi));
+    int snappedNote = nearestNote;
+    int snappedDegree = 0;
+    double snappedDistance = 1.0e9;
+    for (int candidate = nearestNote - 6; candidate <= nearestNote + 6; ++candidate)
+    {
+        const auto relative = ((candidate - root) % 12 + 12) % 12;
+        for (int degree = 0; degree < scale.size; ++degree)
+        {
+            if (degreeAt(degree) != relative)
+                continue;
+            const auto distance = std::abs(sourceMidi - candidate);
+            if (distance < snappedDistance)
+            {
+                snappedDistance = distance;
+                snappedNote = candidate;
+                snappedDegree = degree;
+            }
+        }
+    }
+
+    // Note hysteresis: a new harmony note must be the snap target for
+    // ~30 ms before the voices move, so vibrato across a scale boundary
+    // and single-frame pitch errors do not warble the harmony.
+    if (autoHarmonyNote < 0)
+    {
+        autoHarmonyNote = snappedNote;
+        autoHarmonyCandidate = snappedNote;
+        autoHarmonyCandidateCount = 0;
+    }
+    else if (snappedNote != autoHarmonyNote)
+    {
+        if (snappedNote == autoHarmonyCandidate)
+            ++autoHarmonyCandidateCount;
+        else
+        {
+            autoHarmonyCandidate = snappedNote;
+            autoHarmonyCandidateCount = 1;
+        }
+        if (autoHarmonyCandidateCount >= 6)
+        {
+            autoHarmonyNote = snappedNote;
+            autoHarmonyCandidateCount = 0;
+        }
+        else
+        {
+            // Hold the previous harmony note (and its degree) this update.
+            snappedNote = autoHarmonyNote;
+            const auto relative = ((snappedNote - root) % 12 + 12) % 12;
+            for (int degree = 0; degree < scale.size; ++degree)
+                if (degreeAt(degree) == relative)
+                    snappedDegree = degree;
+        }
+    }
+    else
+        autoHarmonyCandidateCount = 0;
+
+    // Preserve the singer's intonation offset so harmony sounds like the
+    // same voice doubled, not snapped to equal temperament.
+    const auto intonation = juce::jlimit(-0.5, 0.5, sourceMidi - snappedNote);
+    const auto& preset = intervalPresets[static_cast<size_t>(
+        juce::jlimit(0, 7, intervalPreset.load(std::memory_order_relaxed)))];
+    const auto absoluteDegree = floorDiv(snappedNote - root, 12) * scale.size
+                              + snappedDegree;
+
+    for (int index = 0; index < voiceCount; ++index)
+    {
+        auto& voice = voices[static_cast<size_t>(index)];
+        if (index >= preset.count)
+        {
+            if (voice.autoVoice && voice.note >= 0 && !voice.releasing)
+                voice.stop();
+            continue;
+        }
+        const auto targetAbsolute = absoluteDegree + preset.steps[static_cast<size_t>(index)];
+        const auto targetOctave = floorDiv(targetAbsolute, scale.size);
+        const auto targetDegree = targetAbsolute - targetOctave * scale.size;
+        const auto targetNote = root + targetOctave * 12 + degreeAt(targetDegree);
+        const auto targetMidi = static_cast<double>(targetNote) + intonation;
+        if (!voice.autoVoice || voice.note < 0 || voice.releasing)
+        {
+            voice.start(juce::jlimit(0, 127, targetNote), -1, 1, 0.85f);
+            voice.autoVoice = true;
+            voice.targetMidi = targetMidi;
+        }
+        else
+        {
+            voice.note = juce::jlimit(0, 127, targetNote);
+            // Glide the fractional target so note changes are quick but
+            // not instantaneous period jumps in the grain train.
+            voice.targetMidi += 0.35 * (targetMidi - voice.targetMidi);
+        }
+    }
+    autoVoicesActive = true;
 }
 
 float HarmonizerEngine::estimatePitch(float sensitivity, float& confidence) const noexcept
@@ -634,10 +926,7 @@ void HarmonizerEngine::processPitchMark(double mark, double sourcePeriod,
         if (voice.note < 0 || voice.releasing)
             continue;
 
-        const auto bend = pitchBendSemitones[static_cast<size_t>(
-            juce::jlimit(1, 16, voice.midiChannel) - 1)];
-        const auto targetHz = 440.0 * std::pow(2.0,
-            (static_cast<double>(voice.note - 69) + bend) / 12.0);
+        const auto targetHz = voiceTargetHz(voice);
         const auto targetPeriod = currentSampleRate / targetHz;
         if (!voice.synthesisMarkInitialized)
         {
@@ -892,10 +1181,7 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
     {
         if (voice.note < 0 || voice.releasing)
             continue;
-        const auto bend = pitchBendSemitones[static_cast<size_t>(
-            juce::jlimit(1, 16, voice.midiChannel) - 1)];
-        const auto targetHz = 440.0 * std::pow(2.0,
-            (static_cast<double>(voice.note - 69) + bend) / 12.0);
+        const auto targetHz = voiceTargetHz(voice);
         if (targetHz <= 0.0)
             continue;
         const auto targetPeriod = currentSampleRate / targetHz;
@@ -945,6 +1231,12 @@ void HarmonizerEngine::detectAndProcessPitchMark() noexcept
 void HarmonizerEngine::handleMidiMessage(const juce::MidiMessage& message,
                                                 int octaveShift) noexcept
 {
+    // In auto-key modes the engine owns the harmony voices; played notes
+    // must not fight the generated harmony for voice slots.
+    if (getHarmonySource() != HarmonySource::midi
+        && (message.isNoteOn() || message.isNoteOff()
+            || message.isPitchWheel() || message.isAllNotesOff()))
+        return;
     if (message.isNoteOn())
     {
         const auto sourceNote = message.getNoteNumber();
@@ -1231,9 +1523,9 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             // last reliable vowel pitch (or create a false high-note chirp).
             // The transient detector runs first so this gate applies to the
             // very same audio sample that triggered the transient.
+            float frameConfidence = 0.0f;
             if (!transientDetected && transientMix < 0.05f)
             {
-                float frameConfidence = 0.0f;
                 const auto estimate = estimatePitch(trackingSensitivity, frameConfidence);
                 publishedPitchConfidence.store(frameConfidence, std::memory_order_relaxed);
                 // A weak frame that suddenly moves by more than seven semitones
@@ -1283,6 +1575,7 @@ void HarmonizerEngine::processBlock(const float* input, float* output, int numSa
             }
             else
                 publishedPitchConfidence.store(0.0f, std::memory_order_relaxed);
+            updateAutoHarmony(frameConfidence, pitchHoldUpdates);
         }
 
         if (++formantUpdateCounter >= updateInterval * 2)
