@@ -14,13 +14,13 @@ namespace
     // Scale pitch-class sets (semitones from root), indexed by ScaleType.
     struct ScaleDefinition { std::array<int, 7> degrees; int size; };
     constexpr std::array<ScaleDefinition, 7> scaleDefinitions {{
-        {{ { 0, 2, 4, 5, 7, 9, 11 }, 7 }},  // major
-        {{ { 0, 2, 3, 5, 7, 8, 10 }, 7 }},  // natural minor
-        {{ { 0, 2, 3, 5, 7, 9, 10 }, 7 }},  // dorian
-        {{ { 0, 2, 4, 5, 7, 9, 11 }, 7 }},  // mixolydian (see below)
-        {{ { 0, 2, 4, 7, 9, 0, 0 }, 5 }},   // major pentatonic
-        {{ { 0, 3, 5, 7, 10, 0, 0 }, 5 }},  // minor pentatonic
-        {{ { 0, 2, 3, 5, 7, 8, 11 }, 7 }}   // harmonic minor
+        { { 0, 2, 4, 5, 7, 9, 11 }, 7 },  // major
+        { { 0, 2, 3, 5, 7, 8, 10 }, 7 },  // natural minor
+        { { 0, 2, 3, 5, 7, 9, 10 }, 7 },  // dorian
+        { { 0, 2, 4, 5, 7, 9, 11 }, 7 },  // mixolydian (see below)
+        { { 0, 2, 4, 7, 9, 0, 0 }, 5 },   // major pentatonic
+        { { 0, 3, 5, 7, 10, 0, 0 }, 5 },  // minor pentatonic
+        { { 0, 2, 3, 5, 7, 8, 11 }, 7 }   // harmonic minor
     }};
     // Mixolydian differs from major only in the flattened seventh; patch
     // it via a lookup helper instead of a second table entry above.
@@ -31,14 +31,14 @@ namespace
     // their own size, so steps stay diatonic there too).
     struct IntervalPreset { std::array<int, 4> steps; int count; };
     constexpr std::array<IntervalPreset, 8> intervalPresets {{
-        {{ { 2, 0, 0, 0 }, 1 }},    // 3rd above
-        {{ { 4, 0, 0, 0 }, 1 }},    // 5th above
-        {{ { 2, 4, 0, 0 }, 2 }},    // 3rd + 5th above
-        {{ { -2, 0, 0, 0 }, 1 }},   // 3rd below
-        {{ { -2, 4, 0, 0 }, 2 }},   // 3rd below + 5th above
-        {{ { 7, 0, 0, 0 }, 1 }},    // octave above
-        {{ { -7, 0, 0, 0 }, 1 }},   // octave below
-        {{ { 2, 4, 7, -2 }, 4 }}    // full: 3rd/5th/octave above + 3rd below
+        { { 2, 0, 0, 0 }, 1 },    // 3rd above
+        { { 4, 0, 0, 0 }, 1 },    // 5th above
+        { { 2, 4, 0, 0 }, 2 },    // 3rd + 5th above
+        { { -2, 0, 0, 0 }, 1 },   // 3rd below
+        { { -2, 4, 0, 0 }, 2 },   // 3rd below + 5th above
+        { { 7, 0, 0, 0 }, 1 },    // octave above
+        { { -7, 0, 0, 0 }, 1 },   // octave below
+        { { 2, 4, 7, -2 }, 4 }    // full: 3rd/5th/octave above + 3rd below
     }};
 
     // Krumhansl-Schmuckler key profiles for auto key detection.
