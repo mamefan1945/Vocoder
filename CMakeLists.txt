@@ -40,6 +40,19 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(JUCE)
 
+if(WIN32)
+    # Steinberg ASIO SDK headers for ASIO device support. JUCE 8.0.10 does
+    # not bundle them, so fetch the SDK (dual-licensed: proprietary
+    # Steinberg ASIO License or GPLv3) at configure time. Only the
+    # compiled host code ends up in the binary; the SDK itself is not
+    # redistributed in this repository.
+    FetchContent_Declare(
+        asiosdk
+        URL https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip
+    )
+    FetchContent_MakeAvailable(asiosdk)
+endif()
+
 find_package(FluidSynth CONFIG REQUIRED)
 
 set(SOUNDFONT_DIR "${CMAKE_BINARY_DIR}/SoundFonts")
@@ -117,11 +130,15 @@ target_compile_definitions(PrismaVox PRIVATE
     JUCE_USE_CURL=0
     JUCE_USE_MP3AUDIOFORMAT=1
     # ASIO device support on Windows: the low-latency driver path for
-    # audio interfaces, instead of WASAPI shared-mode buffering. JUCE 8
-    # bundles the ASIO headers, so no Steinberg SDK download is needed;
-    # the resulting binary is subject to Steinberg's ASIO licence terms.
+    # audio interfaces, instead of WASAPI shared-mode buffering. The
+    # resulting binary is subject to Steinberg's ASIO licence terms
+    # (see README, Dependencies and licences).
     $<$<PLATFORM_ID:Windows>:JUCE_ASIO=1>
 )
+
+if(WIN32)
+    target_include_directories(PrismaVox PRIVATE "${asiosdk_SOURCE_DIR}/common")
+endif()
 
 target_link_libraries(PrismaVox PRIVATE
     juce::juce_gui_extra
